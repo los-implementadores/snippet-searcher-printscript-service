@@ -1,0 +1,68 @@
+package org.snippetsearcher.printscript.language;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * What the service needs from a snippet language. The rest of the service depends on this port and
+ * never on PrintScript's classes, so it can be tested with a fake and a change in the library stays
+ * in its adapter ({@link PrintScriptEngine}).
+ *
+ * <p>Rules are plain maps, as they come in JSON and as they are stored: each key turns on or
+ * configures a rule. Unknown keys are ignored.
+ *
+ * <p>The language is fail-fast: it stops at the first syntax, semantic or runtime error, so the
+ * lists of errors below have at most one element.
+ */
+public interface LanguageEngine {
+
+  /** Rule of a {@link Violation} for a lexical or syntax error. */
+  String SYNTAX_ERROR = "syntax-error";
+
+  /** Rule of a {@link Violation} for a semantic error (types, undeclared variables...). */
+  String SEMANTIC_ERROR = "semantic-error";
+
+  /** Rule of a {@link Violation} for an error while running the snippet. */
+  String RUNTIME_ERROR = "runtime-error";
+
+  /**
+   * Checks syntax and semantics without running the snippet.
+   *
+   * @return empty if the snippet is valid; otherwise the first error, and only that one
+   * @throws UnsupportedVersionException if the version is unknown
+   */
+  List<Violation> validate(String content, String version);
+
+  /**
+   * Runs the linter with the given rules.
+   *
+   * @return the rules the snippet breaks, or only the error if it does not compile
+   * @throws UnsupportedVersionException if the version is unknown
+   * @throws InvalidRulesException if a rule has a value it does not accept
+   */
+  List<Violation> lint(String content, String version, Map<String, Object> rules);
+
+  /**
+   * Formats the snippet with the given rules.
+   *
+   * @throws InvalidSnippetException if the snippet does not compile
+   * @throws UnsupportedVersionException if the version is unknown
+   * @throws InvalidRulesException if a rule has a value it does not accept
+   */
+  String format(String content, String version, Map<String, Object> rules);
+
+  /**
+   * Runs the snippet.
+   *
+   * @param inputs what {@code readInput} returns, in order; once used up it returns nothing
+   * @param env what {@code readEnv} sees
+   * @throws UnsupportedVersionException if the version is unknown
+   */
+  ExecutionResult run(String content, String version, List<String> inputs, Map<String, String> env);
+
+  /** The lint rules used when a user has not configured any. */
+  Map<String, Object> defaultLintRules();
+
+  /** The formatting rules used when a user has not configured any. */
+  Map<String, Object> defaultFormatRules();
+}

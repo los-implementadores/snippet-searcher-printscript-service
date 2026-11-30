@@ -1,0 +1,169 @@
+package org.snippetsearcher.printscript.language;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+class PrintScriptEngineTest {
+
+  private final PrintScriptEngine engine = new PrintScriptEngine();
+
+  @Nested
+  class Validate {
+
+    @Test
+    void acceptsAValidSnippet() {
+      assertThat(engine.validate("let x: number = 5;\nprintln(x);\n", "1.0")).isEmpty();
+    }
+
+    @Test
+    void reportsASyntaxErrorWithItsPosition() {
+      List<Violation> violations =
+          engine.validate("let x: number = 5;\nlet y: number = ;\n", "1.0");
+
+      assertThat(violations)
+          .singleElement()
+          .satisfies(
+              violation -> {
+                assertThat(violation.rule()).isEqualTo(LanguageEngine.SYNTAX_ERROR);
+                assertThat(violation.line()).isEqualTo(2);
+                assertThat(violation.column()).isPositive();
+                assertThat(violation.message()).isNotBlank();
+              });
+    }
+
+    @Test
+    void reportsASemanticError() {
+      assertThat(engine.validate("let x: number = \"hello\";\n", "1.0"))
+          .singleElement()
+          .extracting(Violation::rule)
+          .isEqualTo(LanguageEngine.SEMANTIC_ERROR);
+    }
+
+    @Test
+    void stopsAtTheFirstError() {
+      assertThat(engine.validate("let x: number = \"a\";\nlet y: string = 1;\n", "1.0")).hasSize(1);
+    }
+
+    @Test
+    void rejects11ConstructsIn10() {
+      assertThat(engine.validate("const x: number = 1;\n", "1.0")).hasSize(1);
+      assertThat(engine.validate("const x: number = 1;\n", "1.1")).isEmpty();
+    }
+
+    @Test
+    void acceptsConditionalsAndBooleansIn11() {
+      String snippet = "const ok: boolean = true;\nif (ok) {\n  println(\"yes\");\n}\n";
+
+      assertThat(engine.validate(snippet, "1.1")).isEmpty();
+    }
+
+    @Test
+    void rejectsAnUnknownVersion() {
+      assertThatThrownBy(() -> engine.validate("println(1);", "9.9"))
+          .isInstanceOf(UnsupportedVersionException.class)
+          .hasMessageContaining("9.9");
+    }
+  }
+
+  @Nested
+  class Lint {
+
+    @Test
+    void reportsTheRuleEachViolationBreaks() {
+      String snippet = "let my_name: string = \"a\";\nprintln(my_name + \"b\");\n";
+
+      List<Violation> violations = engine.lint(snippet, "1.0", engine.defaultLintRules());
+
+      assertThat(violations).extracting(Violation::rule).doesNotContainNull().hasSizeGreaterThan(1);
+      assertThat(violations).extracting(Violation::line).containsOnly(1, 2);
+    }
+
+    @Test
+    void appliesNoRuleWithAnEmptyConfiguration() {
+      String snippet = "let my_name: string = \"a\";\nprintln(my_name + \"b\");\n";
+
+      assertThat(engine.lint(snippet, "1.0", Map.of())).isEmpty();
+    }
+
+    @Test
+    void returnsTheErrorWhenTheSnippetDoesNotCompile() {
+      assertThat(engine.lint("let x: number = ;", "1.0", engine.defaultLintRules()))
+          .singleElement()
+          .extracting(Violation::rule)
+          .isEqualTo(LanguageEngine.SYNTAX_ERROR);
+    }
+  }
+
+  @Nested
+  class Format {
+
+    @Test
+    void formatsWithTheDefaultRules() {
+      String formatted =
+          engine.format("let x:number=5;println(x);", "1.0", engine.defaultFormatRules());
+
+      assertThat(formatted).contains("let x: number = 5;\n").contains("println(x);");
+    }
+
+    @Test
+    void failsWhenTheSnippetDoesNotCompile() {
+      assertThatThrownBy(() -> engine.format("let x: number = ;", "1.0", Map.of()))
+          .isInstanceOfSatisfying(
+              InvalidSnippetException.class,
+              e -> assertThat(e.getViolation().rule()).isEqualTo(LanguageEngine.SYNTAX_ERROR));
+    }
+
+    @Test
+    void rejectsARuleWithAValueItDoesNotAccept() {
+      assertThatThrownBy(() -> engine.format("println(1);", "1.0", Map.of("indentSize", "four")))
+          .isInstanceOf(InvalidRulesException.class);
+    }
+  }
+
+  @Nested
+  class Run {
+
+    @Test
+    void returnsWhatTheSnippetPrints() {
+      ExecutionResult result =
+          engine.run("println(1 + 2);\nprintln(\"a\");\n", "1.0", List.of(), Map.of());
+
+      assertThat(result.succeeded()).isTrue();
+      assertThat(result.outputs()).containsExactly("3", "a");
+    }
+
+    @Test
+    void readsInputsAndEnvironmentIn11() {
+      String snippet =
+          "const name: string = readInput(\"Name?\");\n"
+              + "println(\"Hi \" + name);\n"
+              + "println(readEnv(\"GREETING\"));\n";
+
+      ExecutionResult result =
+          engine.run(snippet, "1.1", List.of("Ana"), Map.of("GREETING", "hello"));
+
+      assertThat(result.succeeded()).isTrue();
+      assertThat(result.outputs()).contains("Hi Ana", "hello");
+    }
+
+    @Test
+    void keepsTheOutputBeforeAnError() {
+      ExecutionResult result =
+          engine.run("println(\"before\");\nlet x: number = \"a\";\n", "1.0", List.of(), Map.of());
+
+      assertThat(result.outputs()).containsExactly("before");
+      assertThat(result.errors()).singleElement().extracting(Violation::line).isEqualTo(2);
+    }
+  }
+
+  @Test
+  void exposesTheDefaultRules() {
+    assertThat(engine.defaultLintRules()).isNotEmpty().containsValue("camelCase");
+    assertThat(engine.defaultFormatRules()).containsEntry("indentSize", 4);
+  }
+}
