@@ -93,6 +93,9 @@ spotless {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // A secret that exists in the process running the tests, to check snippets cannot read it with
+    // readEnv (TestRunIntegrationTest, issue #7).
+    environment("DB_PASSWORD", "secret-of-the-server")
     finalizedBy(tasks.jacocoTestReport)
 }
 

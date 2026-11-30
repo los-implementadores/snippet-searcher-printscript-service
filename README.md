@@ -54,6 +54,43 @@ POST /validate
 - **401** sin token.
 - `line` y `column` empiezan en 1. Son 0 cuando PrintScript no dice dónde está el error.
 
+### `POST /tests/run`
+
+Corre un test case de un snippet (US 8): los `inputs` se consumen en orden con `readInput` y lo que
+imprime el snippet se compara, línea por línea y en orden, con `expectedOutputs`. No guarda nada: los
+tests son del snippets service, y la UI no llama a este endpoint directo sino a través de él (que
+reenvía el token del usuario).
+
+```http
+POST /tests/run
+{"content": "const n: number = readInput(\"N?\");\nprintln(n + 1);",
+ "version": "1.1", "inputs": ["4"], "expectedOutputs": ["N?", "5"]}
+
+200 OK
+{"result": "success", "outputs": ["N?", "5"]}
+```
+
+```http
+200 OK
+{"result": "fail", "outputs": ["N?", "6"], "error": "Output 2: expected \"5\" but got \"6\""}
+```
+
+- **Un test que falla responde 200** con `"result": "fail"`, lo que imprimió el snippet hasta ese
+  momento y el detalle en `error`. Falla si los outputs no coinciden (en valor o en cantidad), si
+  faltan inputs, si hay un error de sintaxis, semántico o de ejecución, o si el snippet pasa un
+  límite. Para los errores, `error` empieza con la clave de la regla (`runtime-error: ...`).
+- **El prompt de `readInput` es parte del output**: PrintScript lo imprime antes de esperar el input
+  (`ReadInputFunction`), igual que en el TCK. `readInput("N?")` imprime `N?`.
+- `inputs`, `expectedOutputs` y `env` son opcionales (vacíos si no vienen).
+- **`readEnv` solo ve el `env` del request.** Nunca el ambiente del servicio: un snippet no puede
+  leer `DB_PASSWORD`, `PATH` ni ninguna otra variable del proceso. Una variable que no está en `env`
+  es un error de ejecución.
+- **Límites:** cada corrida tiene como mucho `EXECUTION_TIMEOUT` (5 s) y `EXECUTION_MAX_OUTPUTS`
+  líneas impresas (1000). Al pasarlos se frena y el test falla con `timeout` u `output-limit`.
+- **400** si el request está mal armado: falta `content` o `version`, la versión no existe, o una
+  lista tiene un `null` o no es una lista.
+- **401** sin token.
+
 ### Reglas
 
 El campo `rule` de una violación es una de estas claves. Son estables: los clientes pueden
@@ -64,6 +101,8 @@ compararlas.
 | `syntax-error` | Error léxico o de sintaxis: un token que no existe, una sentencia mal cerrada, una construcción de 1.1 en 1.0 |
 | `semantic-error` | El snippet parsea pero no tiene sentido: tipos que no coinciden, variables sin declarar o redeclaradas, asignar a una `const` |
 | `runtime-error` | Error al ejecutar el snippet. No sale de `/validate`, que no lo corre |
+| `timeout` | La corrida tardó más que `EXECUTION_TIMEOUT` (`/tests/run`) |
+| `output-limit` | La corrida imprimió más de `EXECUTION_MAX_OUTPUTS` líneas (`/tests/run`) |
 
 Las violaciones del linter usan la clave de la regla de lint que se rompe (las de PrintScript).
 
@@ -170,6 +209,7 @@ Para conseguir un token y probar con `curl`, seguí el README de
 | `DB_URL` / `DB_USER` / `DB_PASSWORD` | Postgres en `localhost:${DB_PORT}` | Base del servicio |
 | `PORT` / `DB_PORT` | `8080` / `5432` | Puertos en tu máquina, para levantar varios servicios a la vez |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Separados por coma. Vacío: ningún origen externo |
+| `EXECUTION_TIMEOUT` / `EXECUTION_MAX_OUTPUTS` | `5s` / `1000` | Límites de cada corrida de un snippet |
 | `NEW_RELIC_AGENT_ENABLED` / `NEW_RELIC_LICENSE_KEY` | `false` / vacía | Solo en la imagen de Docker |
 | `GPR_USER` / `GPR_KEY` | obligatorias para `docker compose build` | Credenciales de GitHub Packages para bajar PrintScript. Build secrets: no llegan a la imagen |
 

@@ -1,0 +1,62 @@
+package org.snippetsearcher.printscript.testing;
+
+import java.util.List;
+import org.snippetsearcher.printscript.language.ExecutionResult;
+import org.snippetsearcher.printscript.language.LanguageEngine;
+import org.snippetsearcher.printscript.language.Violation;
+import org.springframework.stereotype.Service;
+
+/**
+ * Runs a snippet with the inputs of a test case and compares what it prints with the expected
+ * outputs, line by line and in order.
+ *
+ * <p>The test fails if the snippet stops with an error (missing inputs among them), goes past an
+ * execution limit, or prints something else. The prompts of {@code readInput} are part of the
+ * output, as on a console.
+ */
+@Service
+public class TestRunner {
+
+  private final LanguageEngine engine;
+
+  public TestRunner(LanguageEngine engine) {
+    this.engine = engine;
+  }
+
+  public TestRunResponse run(TestRunRequest request) {
+    ExecutionResult result =
+        engine.run(request.content(), request.version(), request.inputs(), request.env());
+    List<String> outputs = result.outputs();
+    if (!result.succeeded()) {
+      return TestRunResponse.fail(outputs, describe(result.errors().getFirst()));
+    }
+    String mismatch = compare(request.expectedOutputs(), outputs);
+    return mismatch == null
+        ? TestRunResponse.success(outputs)
+        : TestRunResponse.fail(outputs, mismatch);
+  }
+
+  private static String describe(Violation error) {
+    return error.rule() + ": " + error.message();
+  }
+
+  /** The first difference between the expected and the actual outputs, or null if there is none. */
+  private static String compare(List<String> expected, List<String> actual) {
+    int common = Math.min(expected.size(), actual.size());
+    for (int i = 0; i < common; i++) {
+      if (!expected.get(i).equals(actual.get(i))) {
+        return "Output "
+            + (i + 1)
+            + ": expected \""
+            + expected.get(i)
+            + "\" but got \""
+            + actual.get(i)
+            + "\"";
+      }
+    }
+    if (expected.size() != actual.size()) {
+      return "Expected " + expected.size() + " outputs but got " + actual.size();
+    }
+    return null;
+  }
+}

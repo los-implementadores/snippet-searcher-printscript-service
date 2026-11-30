@@ -51,3 +51,8 @@ management:
       # /actuator/health/liveness and /actuator/health/readiness, for the Swarm healthcheck
       probes:
         enabled: true
+
+# Limits of each snippet run (language/ExecutionLimits), so one snippet cannot take the service
+execution:
+  timeout: ${EXECUTION_TIMEOUT:5s}
+  max-outputs: ${EXECUTION_MAX_OUTPUTS:1000}
