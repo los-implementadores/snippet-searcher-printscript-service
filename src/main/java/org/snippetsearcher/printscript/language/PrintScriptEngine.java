@@ -19,6 +19,7 @@ import org.printscript.interpreter.ExecutionIo;
 import org.printscript.interpreter.semantic.SemanticException;
 import org.printscript.rules.RuleConfig;
 import org.printscript.rules.RuleDefinition;
+import org.printscript.rules.RuleValue;
 import org.printscript.runner.LanguageServices;
 import org.printscript.runner.LanguageVersion;
 import org.printscript.source.Position;
@@ -143,6 +144,16 @@ public class PrintScriptEngine implements LanguageEngine {
     return toMap(services.formatting().defaultRules(), services.formatting().rules());
   }
 
+  @Override
+  public List<RuleSpec> lintRuleSpecs() {
+    return toSpecs(services.analysis().rules());
+  }
+
+  @Override
+  public List<RuleSpec> formatRuleSpecs() {
+    return toSpecs(services.formatting().rules());
+  }
+
   private static LanguageVersion parseVersion(String version) {
     try {
       return LanguageVersion.fromLabel(version);
@@ -195,6 +206,38 @@ public class PrintScriptEngine implements LanguageEngine {
       }
     }
     return Collections.unmodifiableMap(values);
+  }
+
+  private static List<RuleSpec> toSpecs(List<RuleDefinition> definitions) {
+    return definitions.stream().map(PrintScriptEngine::toSpec).toList();
+  }
+
+  /**
+   * A flag with a parameter (the naming convention and its format) keeps its value in the
+   * parameter; any other rule with a value keeps it under its own key.
+   */
+  private static RuleSpec toSpec(RuleDefinition definition) {
+    List<RuleDefinition.Parameter> parameters = definition.parameters();
+    if (parameters.size() > 1) {
+      throw new IllegalStateException(
+          "Rules with more than one parameter are not supported: " + definition.key());
+    }
+    if (!parameters.isEmpty()) {
+      RuleDefinition.Parameter parameter = parameters.get(0);
+      return new RuleSpec(definition.key(), valueType(parameter.value()), parameter.key());
+    }
+    if (definition.value() == RuleValue.FLAG) {
+      return RuleSpec.flag(definition.key());
+    }
+    return new RuleSpec(definition.key(), valueType(definition.value()), definition.key());
+  }
+
+  private static RuleSpec.ValueType valueType(RuleValue value) {
+    return switch (value) {
+      case FLAG, BOOLEAN -> RuleSpec.ValueType.BOOLEAN;
+      case INTEGER -> RuleSpec.ValueType.INTEGER;
+      case TEXT -> RuleSpec.ValueType.TEXT;
+    };
   }
 
   /**

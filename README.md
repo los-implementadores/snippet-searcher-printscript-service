@@ -106,6 +106,42 @@ compararlas.
 
 Las violaciones del linter usan la clave de la regla de lint que se rompe (las de PrintScript).
 
+### `GET/PUT /rules/lint` y `GET/PUT /rules/format`
+
+Las reglas de lint y de formato de cada usuario (el `sub` del token): cada uno ve y edita solo las
+suyas. La UI las usa con el formato `Rule = {id, name, isActive, value?}`.
+
+```http
+GET /rules/format
+
+200 OK
+[{"id": "indentSize", "name": "indentSize", "isActive": true, "value": 4},
+ {"id": "spaceBeforeColon", "name": "spaceBeforeColon", "isActive": true, "value": false},
+ {"id": "if-brace-same-line", "name": "if-brace-same-line", "isActive": false}, ...]
+
+PUT /rules/format
+[{"id": "indentSize", "isActive": true, "value": 2}]
+
+200 OK
+[...todas las reglas de formato, como en el GET...]
+```
+
+- **Siempre vienen todas las reglas de PrintScript**, en el orden en que las aplica. Las que el
+  usuario nunca guardó tienen el valor por defecto de PrintScript: un usuario nuevo recibe los defaults.
+- `id` es la clave de la regla en PrintScript. `value` viene solo en las reglas que tienen valor:
+  un número (`indentSize`), un booleano (`spaceBeforeColon`) o un texto (el formato de
+  `activeNamingConvention`). Las que solo se prenden o se apagan no lo traen.
+- **El `PUT` reemplaza lo que el usuario guardó** para ese tipo de reglas. Las que no vienen en el
+  body vuelven a su default. `name` se ignora, y `value` también en las reglas que no tienen valor.
+  Si una regla con valor no lo trae, se guarda su default.
+- **400** si una regla no existe, está repetida, le falta `id` o `isActive`, o su valor no tiene el
+  tipo correcto (los números son enteros no negativos). Si hay un error no se guarda nada.
+- **401** sin token.
+
+Para lintear o formatear con las reglas de un usuario, `RulesService.lintConfig(userId)` y
+`formatConfig(userId)` devuelven el mapa que reciben `LanguageEngine.lint` y `format`: solo las
+reglas activas, cada una con su valor.
+
 ## Correr local
 
 ```bash

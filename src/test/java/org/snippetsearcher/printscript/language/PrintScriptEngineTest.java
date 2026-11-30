@@ -224,4 +224,18 @@ class PrintScriptEngineTest {
     assertThat(engine.defaultLintRules()).isNotEmpty().containsValue("camelCase");
     assertThat(engine.defaultFormatRules()).containsEntry("indentSize", 4);
   }
+
+  @Test
+  void describesItsRulesWithTheKeysOfTheirValues() {
+    assertThat(engine.lintRuleSpecs())
+        .contains(
+            new RuleSpec(
+                "activeNamingConvention", RuleSpec.ValueType.TEXT, "namingConventionFormat"),
+            RuleSpec.flag("activeUnusedVariables"));
+    assertThat(engine.formatRuleSpecs())
+        .contains(
+            new RuleSpec("indentSize", RuleSpec.ValueType.INTEGER, "indentSize"),
+            new RuleSpec("spaceBeforeColon", RuleSpec.ValueType.BOOLEAN, "spaceBeforeColon"),
+            RuleSpec.flag("if-brace-same-line"));
+  }
 }
