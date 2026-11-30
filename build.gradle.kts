@@ -55,6 +55,8 @@ dependencies {
     runtimeOnly("org.postgresql:postgresql")
 
     implementation("org.printscript:runner:$printScriptVersion")
+    // Position and PrintScriptException live here; runner only exposes the module at runtime.
+    implementation("org.printscript:source:$printScriptVersion")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
