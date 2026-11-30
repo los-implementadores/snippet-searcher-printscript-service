@@ -1,5 +1,6 @@
 package org.snippetsearcher.printscript.language;
 
+import jakarta.annotation.PreDestroy;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.ArrayList;
@@ -8,6 +9,11 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.printscript.interpreter.ExecutionException;
 import org.printscript.interpreter.ExecutionIo;
 import org.printscript.interpreter.semantic.SemanticException;
@@ -17,6 +23,7 @@ import org.printscript.runner.LanguageServices;
 import org.printscript.runner.LanguageVersion;
 import org.printscript.source.Position;
 import org.printscript.source.PrintScriptException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -24,12 +31,27 @@ import org.springframework.stereotype.Component;
  * imports {@code org.printscript}.
  *
  * <p>PrintScript's services are stateless (each call builds its own lexer, parser and analyzers),
- * so one instance serves concurrent requests.
+ * so one instance serves concurrent requests. Runs are limited by {@link ExecutionLimits}.
  */
 @Component
 public class PrintScriptEngine implements LanguageEngine {
 
   private final LanguageServices services = LanguageServices.printScript();
+
+  private final ExecutionLimits limits;
+
+  /** Each run gets its own thread, so a run that goes past the timeout can be left behind. */
+  private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+
+  /** With the {@link ExecutionLimits#defaults() default limits}. */
+  public PrintScriptEngine() {
+    this(ExecutionLimits.defaults());
+  }
+
+  @Autowired
+  public PrintScriptEngine(ExecutionLimits limits) {
+    this.limits = limits;
+  }
 
   @Override
   public List<Violation> validate(String content, String version) {
@@ -79,19 +101,36 @@ public class PrintScriptEngine implements LanguageEngine {
   public ExecutionResult run(
       String content, String version, List<String> inputs, Map<String, String> env) {
     LanguageVersion languageVersion = parseVersion(version);
-    Iterator<String> pendingInputs = List.copyOf(inputs).iterator();
-    List<String> outputs = new ArrayList<>();
-    ExecutionIo io =
-        new ExecutionIo(
-            prompt -> pendingInputs.hasNext() ? pendingInputs.next() : null,
-            env::get,
-            outputs::add);
+    Run run = new Run(inputs, env, limits.maxOutputs());
+    Future<ExecutionResult> execution =
+        executor.submit(() -> run.execute(services, content, languageVersion));
     try {
-      services.execution().execute(new StringReader(content), languageVersion, io);
-      return new ExecutionResult(outputs, List.of());
-    } catch (PrintScriptException e) {
-      return new ExecutionResult(outputs, List.of(toViolation(e)));
+      return execution.get(limits.timeout().toMillis(), TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      run.stop();
+      execution.cancel(true);
+      return run.stopped(
+          new Violation(
+              TIMEOUT,
+              "The snippet took longer than " + limits.timeout().toMillis() + " ms",
+              0,
+              0));
+    } catch (InterruptedException e) {
+      run.stop();
+      execution.cancel(true);
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while running a snippet", e);
+    } catch (java.util.concurrent.ExecutionException e) {
+      if (e.getCause() instanceof RuntimeException cause) {
+        throw cause;
+      }
+      throw new IllegalStateException("Unexpected error while running a snippet", e.getCause());
     }
+  }
+
+  @PreDestroy
+  void shutdown() {
+    executor.shutdownNow();
   }
 
   @Override
@@ -156,5 +195,88 @@ public class PrintScriptEngine implements LanguageEngine {
       }
     }
     return Collections.unmodifiableMap(values);
+  }
+
+  /**
+   * The state of one run. {@code readEnv} reads only the request's map: PrintScript's {@code
+   * SystemEnvProvider} is never used, so a snippet cannot see the service's environment.
+   *
+   * <p>The limits are checked each time the snippet prints: PrintScript has no loops, so a snippet
+   * that does not print ends soon on its own. Past the timeout the run is abandoned and its next
+   * {@code println} stops it.
+   */
+  private static final class Run {
+
+    private final Iterator<String> pendingInputs;
+    private final Map<String, String> env;
+    private final int maxOutputs;
+    private final List<String> outputs = new ArrayList<>();
+    private volatile boolean stopped;
+
+    Run(List<String> inputs, Map<String, String> env, int maxOutputs) {
+      this.pendingInputs = List.copyOf(inputs).iterator();
+      this.env = Map.copyOf(env);
+      this.maxOutputs = maxOutputs;
+    }
+
+    ExecutionResult execute(LanguageServices services, String content, LanguageVersion version) {
+      ExecutionIo io = new ExecutionIo(prompt -> nextInput(), env::get, this::print);
+      try {
+        services.execution().execute(new StringReader(content), version, io);
+        return new ExecutionResult(snapshot(), List.of());
+      } catch (LimitReachedException e) {
+        return stopped(e.violation);
+      } catch (PrintScriptException e) {
+        if (e.getCause() instanceof LimitReachedException limit) {
+          return stopped(limit.violation);
+        }
+        return new ExecutionResult(snapshot(), List.of(toViolation(e)));
+      }
+    }
+
+    void stop() {
+      stopped = true;
+    }
+
+    ExecutionResult stopped(Violation reason) {
+      return new ExecutionResult(snapshot(), List.of(reason));
+    }
+
+    private String nextInput() {
+      return pendingInputs.hasNext() ? pendingInputs.next() : null;
+    }
+
+    private void print(String line) {
+      if (stopped) {
+        throw new LimitReachedException(new Violation(TIMEOUT, "The snippet was stopped", 0, 0));
+      }
+      synchronized (outputs) {
+        if (outputs.size() >= maxOutputs) {
+          throw new LimitReachedException(
+              new Violation(
+                  OUTPUT_LIMIT, "The snippet printed more than " + maxOutputs + " lines", 0, 0));
+        }
+        outputs.add(line);
+      }
+    }
+
+    private List<String> snapshot() {
+      synchronized (outputs) {
+        return List.copyOf(outputs);
+      }
+    }
+  }
+
+  /** Thrown from the output to stop a run that went past a limit. */
+  private static final class LimitReachedException extends RuntimeException {
+
+    private static final long serialVersionUID = 1L;
+
+    private final transient Violation violation;
+
+    LimitReachedException(Violation violation) {
+      super(violation.message(), null, false, false);
+      this.violation = violation;
+    }
   }
 }

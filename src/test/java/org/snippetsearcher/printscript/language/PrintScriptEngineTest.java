@@ -3,6 +3,7 @@ package org.snippetsearcher.printscript.language;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Nested;
@@ -158,6 +159,63 @@ class PrintScriptEngineTest {
 
       assertThat(result.outputs()).containsExactly("before");
       assertThat(result.errors()).singleElement().extracting(Violation::line).isEqualTo(2);
+    }
+
+    @Test
+    void failsWhenItReadsMoreInputsThanThereAre() {
+      ExecutionResult result =
+          engine.run(
+              "const n: string = readInput(\"Name?\");\nprintln(n);\n", "1.1", List.of(), Map.of());
+
+      assertThat(result.outputs()).containsExactly("Name?");
+      assertThat(result.errors())
+          .singleElement()
+          .extracting(Violation::rule)
+          .isEqualTo(LanguageEngine.RUNTIME_ERROR);
+    }
+
+    @Test
+    void readEnvDoesNotSeeTheProcessEnvironment() {
+      assertThat(System.getenv("PATH")).isNotBlank();
+
+      ExecutionResult result =
+          engine.run("println(readEnv(\"PATH\"));\n", "1.1", List.of(), Map.of());
+
+      assertThat(result.outputs()).isEmpty();
+      assertThat(result.errors())
+          .singleElement()
+          .extracting(Violation::message)
+          .asString()
+          .contains("not defined")
+          .doesNotContain(System.getenv("PATH"));
+    }
+
+    @Test
+    void stopsAfterTheMaximumNumberOfOutputs() {
+      PrintScriptEngine limited = new PrintScriptEngine(new ExecutionLimits(null, 2));
+
+      ExecutionResult result =
+          limited.run("println(1);\nprintln(2);\nprintln(3);\n", "1.0", List.of(), Map.of());
+
+      assertThat(result.outputs()).containsExactly("1", "2");
+      assertThat(result.errors())
+          .singleElement()
+          .extracting(Violation::rule)
+          .isEqualTo(LanguageEngine.OUTPUT_LIMIT);
+    }
+
+    @Test
+    void stopsASnippetThatTakesTooLong() {
+      PrintScriptEngine limited =
+          new PrintScriptEngine(new ExecutionLimits(Duration.ofMillis(1), 1_000_000));
+      String longSnippet = "println(1 + 2 * 3);\n".repeat(50_000);
+
+      ExecutionResult result = limited.run(longSnippet, "1.0", List.of(), Map.of());
+
+      assertThat(result.errors())
+          .singleElement()
+          .extracting(Violation::rule)
+          .isEqualTo(LanguageEngine.TIMEOUT);
     }
   }
 

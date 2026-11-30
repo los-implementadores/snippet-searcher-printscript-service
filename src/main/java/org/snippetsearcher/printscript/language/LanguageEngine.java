@@ -26,6 +26,17 @@ public interface LanguageEngine {
   String RUNTIME_ERROR = "runtime-error";
 
   /**
+   * Rule of a {@link Violation} for a run that took longer than {@link ExecutionLimits#timeout}.
+   */
+  String TIMEOUT = "timeout";
+
+  /**
+   * Rule of a {@link Violation} for a run that printed more than {@link
+   * ExecutionLimits#maxOutputs}.
+   */
+  String OUTPUT_LIMIT = "output-limit";
+
+  /**
    * Checks syntax and semantics without running the snippet.
    *
    * @return empty if the snippet is valid; otherwise the first error, and only that one
@@ -52,10 +63,14 @@ public interface LanguageEngine {
   String format(String content, String version, Map<String, Object> rules);
 
   /**
-   * Runs the snippet.
+   * Runs the snippet within the {@link ExecutionLimits}. Going past one of them is not an
+   * exception: the result keeps what was printed until then and has a {@link #TIMEOUT} or {@link
+   * #OUTPUT_LIMIT} error.
    *
-   * @param inputs what {@code readInput} returns, in order; once used up it returns nothing
-   * @param env what {@code readEnv} sees
+   * @param inputs what {@code readInput} returns, in order; reading past the last one is a runtime
+   *     error
+   * @param env the only variables {@code readEnv} sees. Never the environment of the process: a
+   *     snippet must not be able to read the service's secrets
    * @throws UnsupportedVersionException if the version is unknown
    */
   ExecutionResult run(String content, String version, List<String> inputs, Map<String, String> env);
