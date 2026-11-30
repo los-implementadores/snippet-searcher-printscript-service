@@ -29,6 +29,32 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 | CI/CD | `.github/workflows/ci-cd.yml` | Ver [Ramas e imágenes](#ramas-e-imágenes) |
 | Git hooks | `hooks/` | El primer build configura `core.hooksPath`. pre-commit: formato, Checkstyle y PMD; pre-push: tests |
 
+## Arquitectura
+
+El servicio es un monolito modular partido por dominio. Cada paquete bajo
+`org.snippetsearcher.printscript` es un módulo:
+
+- Features: `validation`, `formatting` y `testing`. Cada una tiene su endpoint.
+- Núcleo: `language` (el puerto `LanguageEngine` y su adapter de PrintScript), `rules` (las reglas de
+  cada usuario) y `shared` (errores).
+- Infraestructura del template: `auth`, `observability` y `http`.
+
+Las reglas que mantienen esa forma son tests de ArchUnit en
+[`ArchitectureTest`](src/test/java/org/snippetsearcher/printscript/ArchitectureTest.java). Si alguien
+rompe una, el build falla con el nombre de la regla, el porqué y la línea que la viola.
+
+| Regla | Por qué |
+|---|---|
+| Solo `language` depende de `org.printscript..` | PrintScript queda detrás del puerto `LanguageEngine`: cambiar o actualizar el lenguaje toca solo `language/` |
+| `validation`, `formatting` y `testing` no dependen entre sí | Son features independientes: una se puede cambiar o sacar sin tocar las otras. Lo que comparten va a `language/` o a `rules/` |
+| Solo `rules` usa `UserRuleRepository` y `UserRule` | `rules/` es dueño de cómo se guardan las reglas. Los demás usan `RulesService`, así la tabla puede cambiar sin romperlos |
+| Los controllers (`*Controller`) no dependen de repositorios | Un controller solo traduce HTTP. La persistencia pasa por un servicio, que es donde viven las reglas de negocio y las transacciones |
+| Las features y el núcleo no dependen de `auth`, `observability` ni `http` | La infraestructura se engancha por configuración (filtros, interceptores). El dominio recibe el usuario y el correlation id de Spring, no de esos paquetes |
+| Toda clase está en el paquete raíz o en un módulo conocido | Un paquete nuevo obliga a decidir dónde va: se suma a una de las listas de `ArchitectureTest` y se le escriben sus reglas |
+
+`events` (#8) ya está en la lista de módulos conocidos. Su regla propia (los handlers usan los
+servicios de dominio y no los repositorios de otros módulos) llega con el módulo.
+
 ## API
 
 Todos los endpoints piden `Authorization: Bearer <jwt>`. El snippets service reenvía el token del
