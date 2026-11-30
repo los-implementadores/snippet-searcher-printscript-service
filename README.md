@@ -103,6 +103,28 @@ Para lintear o formatear con las reglas de un usuario, `RulesService.lintConfig(
 `formatConfig(userId)` devuelven el mapa que reciben `LanguageEngine.lint` y `format`: solo las
 reglas activas, cada una con su valor.
 
+### `POST /format`
+
+Formatea un snippet con las reglas de formato del usuario del token (las de `/rules/format`). La UI
+lo llama desde el botón de formatear (`formatSnippet(content)`) y espera la respuesta. En el
+ejemplo, el usuario guardó `indentSize: 2`:
+
+```http
+POST /format
+{"content": "if (true) {\nprintln(1);\n}", "version": "1.1"}
+
+200 OK
+{"content": "if (true) {\n  println(1);\n}\n"}
+```
+
+- Si el usuario no guardó reglas, se formatea con los defaults de PrintScript.
+- **422** si el snippet no compila: no se puede formatear. El body tiene la misma forma que
+  `/validate`, con el error que lo frena: `{"violations": [{"rule": "syntax-error", "message": "...",
+  "line": 2, "column": 17}]}`.
+- **400** si el request está mal armado (falta `content` o `version`, o el body no es JSON) o la
+  versión no existe. También si las reglas guardadas tienen un valor que PrintScript no acepta.
+- **401** sin token.
+
 ## Correr local
 
 ```bash
