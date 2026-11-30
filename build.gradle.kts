@@ -19,7 +19,20 @@ java {
 
 repositories {
     mavenCentral()
+    // PrintScript is published to GitHub Packages, which asks for credentials even for public
+    // packages: GITHUB_ACTOR/GITHUB_TOKEN in CI and Docker, gpr.user/gpr.key locally (see README).
+    maven {
+        url = uri("https://maven.pkg.github.com/los-implementadores/PrintScript")
+        credentials {
+            username = System.getenv("GITHUB_ACTOR") ?: findProperty("gpr.user") as String?
+            password = System.getenv("GITHUB_TOKEN") ?: findProperty("gpr.key") as String?
+        }
+        content { includeGroup("org.printscript") }
+    }
 }
+
+// A release, never a SNAPSHOT: the service has to know exactly which parser it runs (issue #12).
+val printScriptVersion = "2.0.0"
 
 // New Relic agent: resolved by Gradle but kept off the classpath. The Dockerfile attaches it with
 // -javaagent (see copyNewRelic).
@@ -40,6 +53,8 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
+
+    implementation("org.printscript:runner:$printScriptVersion")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")

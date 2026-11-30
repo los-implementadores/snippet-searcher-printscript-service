@@ -17,7 +17,12 @@ services:
       retries: 10
 
   printscript:
-    build: .
+    build:
+      context: .
+      # GitHub Packages credentials for PrintScript, as build secrets (see README).
+      secrets:
+        - gpr_user
+        - gpr_key
     depends_on:
       db:
         condition: service_healthy
@@ -35,3 +40,9 @@ services:
 
 volumes:
   db-data:
+
+secrets:
+  gpr_user:
+    environment: GPR_USER
+  gpr_key:
+    environment: GPR_KEY

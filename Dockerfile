@@ -1,12 +1,20 @@
+# syntax=docker/dockerfile:1
 FROM eclipse-temurin:21-jdk AS build
 WORKDIR /app
 # Dependencies first: this layer is reused while build.gradle.kts doesn't change.
 COPY gradlew settings.gradle.kts build.gradle.kts ./
 COPY gradle gradle
-RUN ./gradlew dependencies --no-daemon -q > /dev/null
+# PrintScript comes from GitHub Packages. The credentials are build secrets, mounted only while
+# each RUN executes: they are not in any layer, nor in `docker history`. Both RUNs need them:
+# `dependencies` resolves the POMs, and the jars are downloaded when compiling.
+RUN --mount=type=secret,id=gpr_user,env=GITHUB_ACTOR,required=true \
+    --mount=type=secret,id=gpr_key,env=GITHUB_TOKEN,required=true \
+    ./gradlew dependencies --no-daemon -q > /dev/null
 COPY newrelic newrelic
 COPY src src
-RUN ./gradlew bootJar copyNewRelic --no-daemon -q
+RUN --mount=type=secret,id=gpr_user,env=GITHUB_ACTOR,required=true \
+    --mount=type=secret,id=gpr_key,env=GITHUB_TOKEN,required=true \
+    ./gradlew bootJar copyNewRelic --no-daemon -q
 
 FROM eclipse-temurin:21-jre
 RUN groupadd --system app && useradd --system --gid app --no-create-home app
