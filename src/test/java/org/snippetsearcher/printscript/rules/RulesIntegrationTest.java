@@ -1,0 +1,101 @@
+package org.snippetsearcher.printscript.rules;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.snippetsearcher.printscript.language.LanguageEngine;
+import org.snippetsearcher.printscript.language.Violation;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+/** {@code /rules} with the real PrintScript engine and the Flyway schema behind it. */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class RulesIntegrationTest {
+
+  private static final String UNUSED_VARIABLE = "let unused: number = 1;\n";
+
+  @Autowired private MockMvc mvc;
+
+  @Autowired private RulesService rules;
+
+  @Autowired private LanguageEngine engine;
+
+  private final String user = "user-" + UUID.randomUUID();
+
+  @Test
+  void aNewUserGetsPrintScriptsDefaults() throws Exception {
+    mvc.perform(get("/rules/lint").with(jwt().jwt(token -> token.subject(user))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[?(@.id == 'activeNamingConvention')].isActive").value(true))
+        .andExpect(jsonPath("$[?(@.id == 'activeNamingConvention')].value").value("camelCase"))
+        .andExpect(jsonPath("$[?(@.id == 'activeUnusedVariables')].isActive").value(true));
+
+    mvc.perform(get("/rules/format").with(jwt().jwt(token -> token.subject(user))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[?(@.id == 'indentSize')].value").value(4))
+        .andExpect(jsonPath("$[?(@.id == 'if-brace-same-line')].isActive").value(false));
+  }
+
+  @Test
+  void theConfigOfANewUserIsTheEngineDefault() {
+    assertThat(rules.lintConfig(user)).isEqualTo(engine.defaultLintRules());
+    assertThat(rules.formatConfig(user)).isEqualTo(engine.defaultFormatRules());
+  }
+
+  @Test
+  void turningARuleOffReachesTheLinter() throws Exception {
+    assertThat(engine.lint(UNUSED_VARIABLE, "1.0", rules.lintConfig(user)))
+        .extracting(Violation::rule)
+        .isNotEmpty();
+
+    mvc.perform(
+            replace(
+                "/rules/lint",
+                "[{\"id\": \"activeUnusedVariables\", \"isActive\": false},"
+                    + " {\"id\": \"activeNamingConvention\", \"isActive\": false}]"))
+        .andExpect(status().isOk());
+
+    assertThat(engine.lint(UNUSED_VARIABLE, "1.0", rules.lintConfig(user))).isEmpty();
+  }
+
+  @Test
+  void aSavedIndentationReachesTheFormatter() throws Exception {
+    String snippet = "if (true) {\nprintln(1);\n}\n";
+    mvc.perform(
+            replace(
+                "/rules/format", "[{\"id\": \"indentSize\", \"isActive\": true, \"value\": 2}]"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[?(@.id == 'indentSize')].value").value(2));
+
+    assertThat(engine.format(snippet, "1.1", rules.formatConfig(user))).contains("\n  println(1);");
+  }
+
+  @Test
+  void anIndentationThatIsNotANumberIsABadRequest() throws Exception {
+    mvc.perform(
+            replace(
+                "/rules/format",
+                "[{\"id\": \"indentSize\", \"isActive\": true, \"value\": \"two\"}]"))
+        .andExpect(status().isBadRequest());
+  }
+
+  private MockHttpServletRequestBuilder replace(String path, String body) {
+    return put(path)
+        .with(jwt().jwt(token -> token.subject(user)))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body);
+  }
+}

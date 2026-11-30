@@ -65,4 +65,10 @@ public interface LanguageEngine {
 
   /** The formatting rules used when a user has not configured any. */
   Map<String, Object> defaultFormatRules();
+
+  /** Every lint rule the engine knows, in the order it applies them. */
+  List<RuleSpec> lintRuleSpecs();
+
+  /** Every formatting rule the engine knows, in the order it applies them. */
+  List<RuleSpec> formatRuleSpecs();
 }
