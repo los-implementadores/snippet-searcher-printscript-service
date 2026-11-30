@@ -29,6 +29,44 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 | CI/CD | `.github/workflows/ci-cd.yml` | Ver [Ramas e imágenes](#ramas-e-imágenes) |
 | Git hooks | `hooks/` | El primer build configura `core.hooksPath`. pre-commit: formato, Checkstyle y PMD; pre-push: tests |
 
+## API
+
+Todos los endpoints piden `Authorization: Bearer <jwt>`. El snippets service reenvía el token del
+usuario. Los errores salen en RFC 7807 (`application/problem+json`).
+
+### `POST /validate`
+
+El snippets service valida cada snippet antes de guardarlo (`HttpLanguageClient`). Revisa la sintaxis
+y la semántica sin correr el snippet.
+
+```http
+POST /validate
+{"content": "let x: number = \"hola\";", "version": "1.0"}
+
+200 OK
+{"violations": [{"rule": "semantic-error", "message": "...", "line": 1, "column": 17}]}
+```
+
+- **Un snippet inválido responde 200** con las violaciones. La lista vacía significa que es válido.
+  PrintScript se frena en el primer error, así que hay como mucho una violación.
+- **400** si el request está mal armado: falta `content` o `version`, o la versión no existe
+  (las que hay son `1.0` y `1.1`).
+- **401** sin token.
+- `line` y `column` empiezan en 1. Son 0 cuando PrintScript no dice dónde está el error.
+
+### Reglas
+
+El campo `rule` de una violación es una de estas claves. Son estables: los clientes pueden
+compararlas.
+
+| Regla | Cuándo |
+|---|---|
+| `syntax-error` | Error léxico o de sintaxis: un token que no existe, una sentencia mal cerrada, una construcción de 1.1 en 1.0 |
+| `semantic-error` | El snippet parsea pero no tiene sentido: tipos que no coinciden, variables sin declarar o redeclaradas, asignar a una `const` |
+| `runtime-error` | Error al ejecutar el snippet. No sale de `/validate`, que no lo corre |
+
+Las violaciones del linter usan la clave de la regla de lint que se rompe (las de PrintScript).
+
 ## Correr local
 
 ```bash
