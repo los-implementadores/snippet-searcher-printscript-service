@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      packages: read # PrintScript, from GitHub Packages
 
     steps:
       - name: Checkout
@@ -37,6 +38,9 @@ jobs:
 
       - name: Build (compile + spotless + checkstyle + pmd + test)
         run: ./gradlew build --no-daemon --stacktrace
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload test reports
         # Uploaded even when the build fails, to be able to inspect them.
@@ -93,3 +97,7 @@ jobs:
           tags: ${{ steps.image.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # GitHub Packages credentials for PrintScript: build secrets, never build args.
+          secrets: |
+            gpr_user=${{ github.actor }}
+            gpr_key=${{ secrets.GITHUB_TOKEN }}

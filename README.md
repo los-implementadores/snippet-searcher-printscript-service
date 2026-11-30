@@ -35,6 +35,18 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 cp .env.example .env    # completar AUTH_ISSUER_URI y AUTH_AUDIENCE
 ```
 
+[PrintScript](https://github.com/los-implementadores/PrintScript) se baja de GitHub Packages, que
+pide credenciales aunque el paquete sea público. Hace falta un token **classic** con
+`read:packages` (los fine-grained no sirven para Packages), en `~/.gradle/gradle.properties`:
+
+```properties
+gpr.user=tu-usuario-de-github
+gpr.key=ghp_...
+```
+
+Con el GitHub CLI se puede usar su token en lugar de crear otro: `gh auth refresh -s read:packages`
+una vez, y después `GITHUB_ACTOR=tu-usuario GITHUB_TOKEN=$(gh auth token) ./gradlew build`.
+
 Con la app en la IDE o con Gradle, y la base en Docker:
 
 ```bash
@@ -42,10 +54,11 @@ docker compose up -d db
 ./gradlew bootRun
 ```
 
-O todo en Docker, igual que en los ambientes:
+O todo en Docker, igual que en los ambientes. La imagen recibe las credenciales como build secrets
+(`GPR_USER` y `GPR_KEY`), que no quedan en ninguna capa:
 
 ```bash
-docker compose up --build
+GPR_USER=tu-usuario GPR_KEY=ghp_... docker compose up --build
 ```
 
 Para conseguir un token y probar con `curl`, seguí el README de
@@ -62,6 +75,7 @@ Para conseguir un token y probar con `curl`, seguí el README de
 | `PORT` / `DB_PORT` | `8080` / `5432` | Puertos en tu máquina, para levantar varios servicios a la vez |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Separados por coma. Vacío: ningún origen externo |
 | `NEW_RELIC_AGENT_ENABLED` / `NEW_RELIC_LICENSE_KEY` | `false` / vacía | Solo en la imagen de Docker |
+| `GPR_USER` / `GPR_KEY` | obligatorias para `docker compose build` | Credenciales de GitHub Packages para bajar PrintScript. Build secrets: no llegan a la imagen |
 
 ## Convenciones
 
@@ -100,26 +114,6 @@ Las imágenes de un repo privado son privadas. Para que las VMs las bajen, en ca
   lint y formateo). La librería de la cátedra está en Kotlin y su `emit` es `inline reified`, así que
   no se puede llamar desde Java. Conviene copiar el patrón con `RedisTemplate.opsForStream()` en el
   servicio que lo necesite.
-- **PrintScript desde GitHub Packages.** Solo lo necesita el servicio de PrintScript. GitHub Packages
-  pide credenciales aunque el paquete sea público:
-
-  ```kotlin
-  repositories {
-      mavenCentral()
-      maven {
-          url = uri("https://maven.pkg.github.com/los-implementadores/PrintScript")
-          credentials {
-              username = System.getenv("GITHUB_ACTOR") ?: findProperty("gpr.user") as String?
-              password = System.getenv("GITHUB_TOKEN") ?: findProperty("gpr.key") as String?
-          }
-      }
-  }
-  dependencies { implementation("org.printscript:runner:2.0.0-SNAPSHOT") }
-  ```
-
-  Localmente van en `~/.gradle/gradle.properties` (`gpr.user` y `gpr.key`, un token con
-  `read:packages`). En el `Dockerfile` hay que pasarlos como build secret, no como `ARG`, para que no
-  queden en la imagen.
 - **Llamadas sin usuario.** Un consumer de Redis o un job no tienen el token de nadie, así que
   `ServiceClientFactory` no manda `Authorization`. Si tiene que llamar a otro servicio protegido,
   necesita un token propio de Auth0 (Client Credentials).
