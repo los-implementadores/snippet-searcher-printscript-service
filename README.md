@@ -35,7 +35,8 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 El servicio es un monolito modular partido por dominio. Cada paquete bajo
 `org.snippetsearcher.printscript` es un módulo:
 
-- Features: `validation`, `formatting` y `testing`. Cada una tiene su endpoint.
+- Features: `validation`, `formatting` y `testing`, cada una con su endpoint, y `linting`, que
+  lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)).
 - Núcleo: `language` (el puerto `LanguageEngine` y su adapter de PrintScript), `rules` (las reglas de
   cada usuario) y `shared` (errores).
 - Infraestructura del template: `auth`, `observability` y `http`.
@@ -48,7 +49,7 @@ rompe una, el build falla con el nombre de la regla, el porqué y la línea que 
 | Regla | Por qué |
 |---|---|
 | Solo `language` depende de `org.printscript..` | PrintScript queda detrás del puerto `LanguageEngine`: cambiar o actualizar el lenguaje toca solo `language/` |
-| `validation`, `formatting` y `testing` no dependen entre sí | Son features independientes: una se puede cambiar o sacar sin tocar las otras. Lo que comparten va a `language/` o a `rules/` |
+| `validation`, `formatting`, `testing` y `linting` no dependen entre sí | Son features independientes: una se puede cambiar o sacar sin tocar las otras. Lo que comparten va a `language/` o a `rules/` |
 | Solo `rules` usa `UserRuleRepository` y `UserRule` | `rules/` es dueño de cómo se guardan las reglas. Los demás usan `RulesService`, así la tabla puede cambiar sin romperlos |
 | Los controllers (`*Controller`) no dependen de repositorios | Un controller solo traduce HTTP. La persistencia pasa por un servicio, que es donde viven las reglas de negocio y las transacciones |
 | Las features y el núcleo no dependen de `auth`, `observability` ni `http` | La infraestructura se engancha por configuración (filtros, interceptores). El dominio recibe el usuario y el correlation id de Spring, no de esos paquetes |
@@ -228,6 +229,22 @@ los eventos que se publican mientras tanto lo copian. Así, buscando `correlatio
 aparecen el request HTTP que originó el evento en snippets, el handler que lo procesó acá (con sus
 reintentos o el dead letter) y lo que snippets hizo con el resultado. Un evento que llega sin
 `correlationId` usa su `id`.
+
+### Lint asincrónico
+
+`linting/` responde `snippet-saved` y `snippet-needs-lint` con un `lint-finished`. Lintea con las
+reglas de lint del `ownerId` (`RulesService.lintConfig`) y devuelve el revision que recibió:
+
+| Recibe | Revision que devuelve | Publica |
+|---|---|---|
+| `snippet-saved {snippetId, ownerId, language, version, content, lintRevision, formatRevision}` | `lintRevision` | `lint-finished {snippetId, revision, violations: [{rule, message, line, column}]}` |
+| `snippet-needs-lint {snippetId, ownerId, language, version, content, revision}` | `revision` | ídem |
+
+- `violations` vacío: el snippet cumple las reglas.
+- Un snippet que no compila también es un resultado: el `lint-finished` trae el error como única
+  violación (`syntax-error` o `semantic-error`) y no se reintenta.
+- Una versión desconocida o reglas que el engine rechaza no se arreglan reintentando: el mensaje va
+  directo a `printscript.dead`.
 
 ### Sumar un handler
 
