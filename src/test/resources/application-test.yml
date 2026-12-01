@@ -12,3 +12,14 @@ spring:
 
 cors:
   allowed-origins: http://ui.test
+
+# Tests call the dispatcher directly and read the outbox; events/RedisStreamsTest turns this on.
+events:
+  enabled: false
+
+# Redis is only up in events/RedisStreamsTest: elsewhere its health check would turn
+# /actuator/health DOWN.
+management:
+  health:
+    redis:
+      enabled: false
