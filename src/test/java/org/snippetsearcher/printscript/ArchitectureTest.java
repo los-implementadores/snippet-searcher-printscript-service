@@ -5,13 +5,19 @@ import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predica
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
+import com.tngtech.archunit.core.domain.Dependency;
+import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
+import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.CompositeArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
 import java.util.List;
 import java.util.stream.Stream;
+import org.snippetsearcher.printscript.events.MessageHandler;
 import org.springframework.data.repository.Repository;
 
 /**
@@ -36,10 +42,11 @@ class ArchitectureTest {
   private static final List<String> INFRASTRUCTURE = List.of("auth", "observability", "http");
 
   /**
-   * Modules that exist but have no place in the lists above yet. {@code events} arrives with #8:
-   * listed here so its package is already known, its own rule comes with it.
+   * Redis Streams plumbing (#8): the consumer, the dispatcher and the outbox. Features build on it
+   * (their handlers implement {@code MessageHandler} and publish with {@code EventPublisher}), so
+   * it is not infrastructure they must stay away from.
    */
-  private static final List<String> OTHER_MODULES = List.of("events");
+  private static final String EVENTS = "events";
 
   @ArchTest
   static final ArchRule ONLY_LANGUAGE_DEPENDS_ON_PRINTSCRIPT =
@@ -117,19 +124,70 @@ class ArchitectureTest {
                   + " the domain gets the user and the correlation id from Spring, not from them");
 
   @ArchTest
+  static final ArchRule EVENTS_DOES_NOT_DEPEND_ON_OTHER_MODULES =
+      noClasses()
+          .that()
+          .resideInAPackage(module(EVENTS))
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              modules(Stream.of(FEATURES, CORE, INFRASTRUCTURE).flatMap(List::stream).toList()))
+          .because(
+              "events/ is generic plumbing (streams, retries, outbox): the handlers in each module"
+                  + " depend on it, never the other way around");
+
+  @ArchTest
+  static final ArchRule HANDLERS_USE_SERVICES_NOT_OTHER_MODULES_REPOSITORIES =
+      classes()
+          .that()
+          .implement(MessageHandler.class)
+          .should(notDependOnRepositoriesOfOtherModules())
+          .allowEmptyShould(true)
+          .because(
+              "a message handler, like a controller, is an entry point: it uses the domain"
+                  + " services of other modules, which own their tables and transactions");
+
+  @ArchTest
   static final ArchRule EVERY_CLASS_BELONGS_TO_A_KNOWN_MODULE =
       classes()
           .should()
           .resideInAnyPackage(
               Stream.concat(
                       Stream.of(ROOT),
-                      Stream.of(FEATURES, CORE, INFRASTRUCTURE, OTHER_MODULES)
+                      Stream.of(FEATURES, CORE, INFRASTRUCTURE, List.of(EVENTS))
                           .flatMap(List::stream)
                           .map(ArchitectureTest::module))
                   .toArray(String[]::new))
           .because(
               "a new package forces a decision on where it goes: add it to a list in"
                   + " ArchitectureTest and give it its rules");
+
+  private static ArchCondition<JavaClass> notDependOnRepositoriesOfOtherModules() {
+    return new ArchCondition<>("not depend on repositories of other modules") {
+      @Override
+      public void check(JavaClass handler, ConditionEvents events) {
+        for (Dependency dependency : handler.getDirectDependenciesFromSelf()) {
+          JavaClass target = dependency.getTargetClass();
+          boolean repository =
+              target.isAssignableTo(Repository.class)
+                  || target.isAnnotatedWith(org.springframework.stereotype.Repository.class);
+          if (repository && !moduleOf(target).equals(moduleOf(handler))) {
+            events.add(SimpleConditionEvent.violated(dependency, dependency.getDescription()));
+          }
+        }
+      }
+    };
+  }
+
+  /** The first package below the root: {@code rules} for {@code ...printscript.rules.x.Y}. */
+  private static String moduleOf(JavaClass javaClass) {
+    String relative =
+        javaClass
+            .getPackageName()
+            .substring(Math.min(javaClass.getPackageName().length(), ROOT.length() + 1));
+    int dot = relative.indexOf('.');
+    return dot < 0 ? relative : relative.substring(0, dot);
+  }
 
   private static String module(String name) {
     return ROOT + "." + name + "..";

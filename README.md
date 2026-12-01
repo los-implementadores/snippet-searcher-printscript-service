@@ -25,6 +25,7 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 | Errores RFC 7807 | `shared/ApiExceptionHandler` | Las excepciones de `shared/` salen como `application/problem+json` (404, 403, 400, 502), igual que los errores de Spring |
 | Logs en JSON | `application-production.yml` | En la imagen de Docker cada línea es un JSON (ECS) con el MDC adentro. Localmente, texto con `[correlationId,userId]` |
 | New Relic | `newrelic/`, `Dockerfile` | El agente viene en la imagen, apagado hasta que el ambiente le pase `NEW_RELIC_AGENT_ENABLED=true` y la license key |
+| Eventos | `events/` | Lee `snippets.out` y publica en `printscript.out` por Redis Streams. Ver [Eventos](#eventos) |
 | Health | Actuator | `/actuator/health`, `/actuator/health/liveness` y `/actuator/health/readiness` (para el healthcheck de Swarm) |
 | CI/CD | `.github/workflows/ci-cd.yml` | Ver [Ramas e imágenes](#ramas-e-imágenes) |
 | Git hooks | `hooks/` | El primer build configura `core.hooksPath`. pre-commit: formato, Checkstyle y PMD; pre-push: tests |
@@ -38,6 +39,7 @@ El servicio es un monolito modular partido por dominio. Cada paquete bajo
 - Núcleo: `language` (el puerto `LanguageEngine` y su adapter de PrintScript), `rules` (las reglas de
   cada usuario) y `shared` (errores).
 - Infraestructura del template: `auth`, `observability` y `http`.
+- Eventos: `events` (Redis Streams, ver [Eventos](#eventos)). Los handlers de cada módulo lo usan.
 
 Las reglas que mantienen esa forma son tests de ArchUnit en
 [`ArchitectureTest`](src/test/java/org/snippetsearcher/printscript/ArchitectureTest.java). Si alguien
@@ -50,10 +52,9 @@ rompe una, el build falla con el nombre de la regla, el porqué y la línea que 
 | Solo `rules` usa `UserRuleRepository` y `UserRule` | `rules/` es dueño de cómo se guardan las reglas. Los demás usan `RulesService`, así la tabla puede cambiar sin romperlos |
 | Los controllers (`*Controller`) no dependen de repositorios | Un controller solo traduce HTTP. La persistencia pasa por un servicio, que es donde viven las reglas de negocio y las transacciones |
 | Las features y el núcleo no dependen de `auth`, `observability` ni `http` | La infraestructura se engancha por configuración (filtros, interceptores). El dominio recibe el usuario y el correlation id de Spring, no de esos paquetes |
+| `events` no depende de ningún otro módulo | Es plomería genérica (streams, reintentos, outbox). Los handlers de cada módulo dependen de `events`, nunca al revés |
+| Los `MessageHandler` no usan repositorios de otros módulos | Un handler es un punto de entrada, como un controller: usa los servicios de dominio de los otros módulos, que son dueños de sus tablas y sus transacciones |
 | Toda clase está en el paquete raíz o en un módulo conocido | Un paquete nuevo obliga a decidir dónde va: se suma a una de las listas de `ArchitectureTest` y se le escriben sus reglas |
-
-`events` (#8) ya está en la lista de módulos conocidos. Su regla propia (los handlers usan los
-servicios de dominio y no los repositorios de otros módulos) llega con el módulo.
 
 ## API
 
@@ -190,6 +191,75 @@ POST /format
   versión no existe. También si las reglas guardadas tienen un valor que PrintScript no acepta.
 - **401** sin token.
 
+## Eventos
+
+Lo asincrónico (lintear y formatear cuando se guarda un snippet, avisar que cambiaron las reglas)
+va por Redis Streams, **sin mediator**: cada servicio publica en su `<servicio>.out` y lee los
+`.out` que le interesan con su propio consumer group. El diseño completo, con la tabla de eventos y
+sus payloads, está en el
+[ADR-001 de snippet-searcher-infra](https://github.com/los-implementadores/snippet-searcher-infra/blob/main/docs/adr/001-eventos-sin-mediator.md).
+
+| Stream | Rol | Qué trae |
+|---|---|---|
+| `snippets.out` | Lo lee, con el consumer group `printscript` | `snippet-saved`, `snippet-needs-lint`, `snippet-needs-format` (y otros que se ignoran) |
+| `printscript.out` | Lo publica | `lint-finished`, `format-finished`, `lint-rules-changed`, `format-rules-changed`, `parser-released` |
+| `printscript.dead` | Lo publica | Los mensajes de `snippets.out` que no se pudieron procesar |
+
+Cada entrada tiene los campos `id`, `type`, `correlationId` y `payload` (JSON).
+
+**Al leer** (`InboundStreamConsumer` → `MessageDispatcher` → un `MessageHandler`):
+
+- **Se ignoran** (ack y se saltean, sin dead letter) los tipos sin handler y los eventos cuyo
+  `payload.language` no es `printscript`: el stream es de snippets y trae todos los lenguajes.
+- **Una sola vez por `id`.** El `id` se guarda en `processed_message` en la misma transacción que lo
+  que hace el handler, así que una entrega repetida se saltea.
+- **Ack manual** después de procesar. Si el handler falla, el mensaje queda pendiente y se reintenta
+  (`XCLAIM`) cuando pasó `EVENTS_RETRY_AFTER`. Después de `EVENTS_MAX_DELIVERIES` intentos va a
+  `printscript.dead` con el `error`, el `sourceStream` y el `sourceEntryId`.
+- Un payload que no es JSON o que no pasa la validación (Bean Validation sobre el record del
+  handler) va directo a `printscript.dead`, sin reintentos.
+
+**Al publicar** (`EventPublisher`): el evento se guarda en `outbox_message` en la misma transacción
+que el cambio que lo causó, y `OutboxRelay` lo copia a `printscript.out`. Se publica al menos una
+vez: los consumidores deduplican por `id`.
+
+**Trazabilidad.** El consumer pone el `correlationId` del evento en el MDC antes de procesarlo, y
+los eventos que se publican mientras tanto lo copian. Así, buscando `correlationId = X` en New Relic
+aparecen el request HTTP que originó el evento en snippets, el handler que lo procesó acá (con sus
+reintentos o el dead letter) y lo que snippets hizo con el resultado. Un evento que llega sin
+`correlationId` usa su `id`.
+
+### Sumar un handler
+
+Un bean `MessageHandler<T>` por tipo de evento. El dispatcher lo encuentra solo:
+
+```java
+@Component
+class SnippetSavedHandler implements MessageHandler<SnippetSaved> {
+
+  private final EventPublisher events;
+
+  @Override public String type() { return "snippet-saved"; }
+  @Override public Class<SnippetSaved> payloadType() { return SnippetSaved.class; }
+
+  @Override
+  public void handle(SnippetSaved payload) {
+    // ... lintear ...
+    events.publish("lint-finished", new LintFinished(payload.snippetId(), payload.lintRevision(), violations));
+  }
+}
+
+record SnippetSaved(@NotNull UUID snippetId, @NotBlank String language, @NotBlank String content, ...) {}
+```
+
+- El payload es un record con anotaciones de Bean Validation: lo que no cumple va al dead letter.
+- `handle` corre dentro de la transacción del dispatcher, con el `correlationId` en el MDC. Lo que
+  publique con `EventPublisher` sale solo si la transacción hace commit.
+- Para reintentar, que tire una excepción. Dos handlers para el mismo tipo hacen fallar el arranque.
+- En los tests, `events.enabled` está apagado: se llama al `MessageDispatcher` con un
+  `EventMessage` y se lee `outbox_message`. `events/RedisStreamsTest` prueba la infraestructura con
+  un Redis real (Testcontainers).
+
 ## Correr local
 
 ```bash
@@ -208,10 +278,10 @@ gpr.key=ghp_...
 Con el GitHub CLI se puede usar su token en lugar de crear otro: `gh auth refresh -s read:packages`
 una vez, y después `GITHUB_ACTOR=tu-usuario GITHUB_TOKEN=$(gh auth token) ./gradlew build`.
 
-Con la app en la IDE o con Gradle, y la base en Docker:
+Con la app en la IDE o con Gradle, y la base y Redis en Docker:
 
 ```bash
-docker compose up -d db
+docker compose up -d db redis
 ./gradlew bootRun
 ```
 
@@ -235,6 +305,16 @@ Para conseguir un token y probar con `curl`, seguí el README de
 | `DB_URL` / `DB_USER` / `DB_PASSWORD` | Postgres en `localhost:${DB_PORT}` | Base del servicio |
 | `PORT` / `DB_PORT` | `8080` / `5432` | Puertos en tu máquina, para levantar varios servicios a la vez |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Separados por coma. Vacío: ningún origen externo |
+| `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | Redis de los streams |
+| `EVENTS_ENABLED` | `true` | Prende el consumer de `snippets.out` y el relay del outbox |
+| `EVENTS_INBOUND_STREAM` | `snippets.out` | Stream que lee |
+| `EVENTS_OUTBOUND_STREAM` | `printscript.out` | Stream donde publica |
+| `EVENTS_DEAD_LETTER_STREAM` | `printscript.dead` | Dead letter de lo que no se pudo procesar |
+| `EVENTS_CONSUMER_GROUP` | `printscript` | Consumer group, compartido por todas las réplicas |
+| `HOSTNAME` | `printscript` | Nombre de la réplica dentro del grupo (en Swarm, el del contenedor) |
+| `EVENTS_RETRY_AFTER` | `30s` | Cuánto espera un mensaje que falló antes de reintentarse |
+| `EVENTS_MAX_DELIVERIES` | `5` | Intentos antes de mandarlo al dead letter |
+| `EVENTS_POLL_INTERVAL_MS` | `500` | Cada cuánto lee el stream y vacía el outbox |
 | `EXECUTION_TIMEOUT` / `EXECUTION_MAX_OUTPUTS` | `5s` / `1000` | Límites de cada corrida de un snippet |
 | `NEW_RELIC_AGENT_ENABLED` / `NEW_RELIC_LICENSE_KEY` | `false` / vacía | Solo en la imagen de Docker |
 | `GPR_USER` / `GPR_KEY` | obligatorias para `docker compose build` | Credenciales de GitHub Packages para bajar PrintScript. Build secrets: no llegan a la imagen |
@@ -272,10 +352,6 @@ Las imágenes de un repo privado son privadas. Para que las VMs las bajen, en ca
 
 ## Lo que no trae, a propósito
 
-- **Redis Streams.** Solo lo usan algunos servicios (snippets publica y printscript consume los eventos de
-  lint y formateo). La librería de la cátedra está en Kotlin y su `emit` es `inline reified`, así que
-  no se puede llamar desde Java. Conviene copiar el patrón con `RedisTemplate.opsForStream()` en el
-  servicio que lo necesite.
 - **Llamadas sin usuario.** Un consumer de Redis o un job no tienen el token de nadie, así que
   `ServiceClientFactory` no manda `Authorization`. Si tiene que llamar a otro servicio protegido,
   necesita un token propio de Auth0 (Client Credentials).
