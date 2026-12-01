@@ -33,7 +33,8 @@ class ArchitectureTest {
   private static final String ROOT = "org.snippetsearcher.printscript";
 
   /** Domain features: each one owns an endpoint and talks to PrintScript through the port. */
-  private static final List<String> FEATURES = List.of("validation", "formatting", "testing");
+  private static final List<String> FEATURES =
+      List.of("validation", "formatting", "testing", "linting");
 
   /** Modules the features build on. */
   private static final List<String> CORE = List.of("language", "rules", "shared");
@@ -77,9 +78,9 @@ class ArchitectureTest {
                                       .map(ArchitectureTest::module)
                                       .toArray(String[]::new)))
                   .toList())
-          .as("validation, formatting and testing should not depend on each other")
+          .as("features should not depend on each other")
           .because(
-              "validation, formatting and testing are independent features: one can change or be"
+              "validation, formatting, testing and linting are independent features: one can change or be"
                   + " removed without touching the others; what they share goes to language/ or"
                   + " rules/");
 
