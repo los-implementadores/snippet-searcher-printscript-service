@@ -168,6 +168,12 @@ PUT /rules/format
   tipo correcto (los números son enteros no negativos). Si hay un error no se guarda nada.
 - **401** sin token.
 
+**Avisa que cambiaron.** Si el `PUT` cambia lo que recibe el engine (`lintConfig`/`formatConfig`),
+publica por el outbox, en la misma transacción que guarda las reglas, `lint-rules-changed` o
+`format-rules-changed` (ver [Reglas cambiadas](#reglas-cambiadas)). Guardar lo mismo que ya había,
+guardar los defaults explícitamente o cambiar el valor de una regla inactiva no publica nada. Si el
+guardado falla, no queda ni la regla ni el evento.
+
 Para lintear o formatear con las reglas de un usuario, `RulesService.lintConfig(userId)` y
 `formatConfig(userId)` devuelven el mapa que reciben `LanguageEngine.lint` y `format`: solo las
 reglas activas, cada una con su valor.
@@ -319,6 +325,24 @@ asset service en `formattedKey` y devuelve el revision que recibió:
 - **404 del original**, versión desconocida o reglas inválidas: igual que en lint.
 - **Transición.** Un evento sin `formattedKey` (snippets todavía manda `content`) se responde como
   antes, con el formateado en el evento: `format-finished {snippetId, revision, content}`.
+
+### Reglas cambiadas
+
+Cuando un usuario cambia sus reglas (US 12 y 15), hay que re-lintear o re-formatear todos sus
+snippets. snippets sabe cuáles son, así que acá solo se avisa qué cambió:
+
+| Cuándo | Publica en `printscript.out` |
+|---|---|
+| `PUT /rules/lint` cambia la config de lint efectiva | `lint-rules-changed {ownerId, language: "printscript"}` |
+| `PUT /rules/format` cambia la config de formato efectiva | `format-rules-changed {ownerId, language: "printscript"}` |
+
+- `ownerId` es el `sub` del usuario. snippets responde con un `snippet-needs-lint` o
+  `snippet-needs-format` por cada snippet de ese dueño en ese lenguaje, que atienden
+  [Lint asincrónico](#lint-asincrónico) y [Format asincrónico](#format-asincrónico).
+- Se compara el mapa que recibe el engine antes y después de guardar, así que un `PUT` sin cambios
+  reales no dispara el reproceso de todos los snippets.
+- Lo publica `rules.RulesService.replace` con `events.EventPublisher` (núcleo → `events`, que ArchUnit
+  ya permite: `events` no es infraestructura y no depende de ningún módulo).
 
 ### Sumar un handler
 

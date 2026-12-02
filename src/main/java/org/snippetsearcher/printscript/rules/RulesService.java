@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.snippetsearcher.printscript.events.EventProperties;
+import org.snippetsearcher.printscript.events.EventPublisher;
 import org.snippetsearcher.printscript.language.InvalidRulesException;
 import org.snippetsearcher.printscript.language.LanguageEngine;
 import org.snippetsearcher.printscript.language.RuleSpec;
@@ -23,16 +25,28 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>A rule the user never saved takes the engine's default, so a user who saved nothing gets
  * exactly the engine's defaults. A {@code PUT} replaces what the user saved for that kind: rules
  * left out go back to their default.
+ *
+ * <p>When a {@code PUT} changes what the engine gets ({@link #lintConfig}, {@link #formatConfig}),
+ * it publishes {@link RulesChanged} through the outbox, in the same transaction, so snippets asks
+ * for every snippet of the user to be linted or formatted again.
  */
 @Service
 public class RulesService {
 
   private final LanguageEngine engine;
   private final UserRuleRepository repository;
+  private final EventPublisher events;
+  private final String language;
 
-  public RulesService(LanguageEngine engine, UserRuleRepository repository) {
+  public RulesService(
+      LanguageEngine engine,
+      UserRuleRepository repository,
+      EventPublisher events,
+      EventProperties eventProperties) {
     this.engine = engine;
     this.repository = repository;
+    this.events = events;
+    this.language = eventProperties.language();
   }
 
   /** Every rule of that kind, with the user's state or the default. */
@@ -46,7 +60,9 @@ public class RulesService {
   }
 
   /**
-   * Replaces the rules the user saved for that kind.
+   * Replaces the rules the user saved for that kind. If that changes the config the engine gets,
+   * publishes {@code lint-rules-changed} or {@code format-rules-changed}; saving the same effective
+   * rules again (or changing the value of an inactive rule) publishes nothing.
    *
    * @return every rule of that kind, as {@link #rules} returns them
    * @throws InvalidRulesException if a rule is unknown, repeated or has a value of the wrong type
@@ -72,9 +88,14 @@ public class RulesService {
               rule.isActive(),
               value == null ? null : String.valueOf(value)));
     }
+    Map<String, Object> before = toConfig(kind, rules(userId, kind));
     repository.deleteByUserIdAndKind(userId, kind);
     repository.saveAll(toSave);
-    return rules(userId, kind);
+    List<Rule> after = rules(userId, kind);
+    if (!before.equals(toConfig(kind, after))) {
+      events.publish(RulesChanged.typeOf(kind), new RulesChanged(userId, language));
+    }
+    return after;
   }
 
   /** The user's lint rules as the map {@link LanguageEngine#lint} takes. */
