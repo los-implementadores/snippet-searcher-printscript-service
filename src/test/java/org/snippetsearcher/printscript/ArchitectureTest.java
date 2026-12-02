@@ -34,10 +34,16 @@ class ArchitectureTest {
 
   /**
    * Domain features ({@code feature/}): each one is entered by HTTP ({@code api/}), by events
-   * ({@code messaging/}) or both, and talks to PrintScript through the port.
+   * ({@code messaging/}), both, or at startup ({@code parserrelease}), and talks to PrintScript
+   * through the port.
    */
   private static final List<String> FEATURES =
-      List.of("feature.validation", "feature.formatting", "feature.testing", "feature.linting");
+      List.of(
+          "feature.validation",
+          "feature.formatting",
+          "feature.testing",
+          "feature.linting",
+          "feature.parserrelease");
 
   /** Modules the features build on ({@code core/}). */
   private static final List<String> CORE =
@@ -92,9 +98,9 @@ class ArchitectureTest {
                   .toList())
           .as("features should not depend on each other")
           .because(
-              "validation, formatting, testing and linting are independent features: one can change or be"
-                  + " removed without touching the others; what they share goes to core/language/"
-                  + " or core/rules/");
+              "validation, formatting, testing, linting and parserrelease are independent"
+                  + " features: one can change or be removed without touching the others; what they"
+                  + " share goes to core/language/ or core/rules/");
 
   @ArchTest
   static final ArchRule ONLY_RULES_TOUCHES_ITS_PERSISTENCE =

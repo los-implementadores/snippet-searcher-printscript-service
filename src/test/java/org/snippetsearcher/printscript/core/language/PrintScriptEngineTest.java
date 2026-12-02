@@ -18,6 +18,12 @@ class PrintScriptEngineTest {
 
   private final PrintScriptEngine engine = new PrintScriptEngine();
 
+  @Test
+  void knowsTheReleaseOfPrintScriptOnTheClasspath() {
+    // printScriptVersion from build.gradle.kts, filled in by processResources
+    assertThat(engine.engineVersion()).matches("\\d+\\.\\d+\\.\\d+").doesNotContain("SNAPSHOT");
+  }
+
   @Nested
   class Validate {
 

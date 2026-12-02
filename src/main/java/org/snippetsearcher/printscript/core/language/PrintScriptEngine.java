@@ -1,9 +1,12 @@
 package org.snippetsearcher.printscript.core.language;
 
 import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.Reader;
 import java.io.StringReader;
 import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -11,6 +14,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -35,6 +39,10 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class PrintScriptEngine implements LanguageEngine {
+
+  private static final String VERSION_RESOURCE = "printscript-version.properties";
+
+  private static final String ENGINE_VERSION = readEngineVersion();
 
   private final LanguageServices services = LanguageServices.printScript();
 
@@ -162,6 +170,35 @@ public class PrintScriptEngine implements LanguageEngine {
   @Override
   public List<RuleSpec> formatRuleSpecs() {
     return toSpecs(services.formatting().rules());
+  }
+
+  /**
+   * Read from {@value #VERSION_RESOURCE}, which the build fills in with {@code printScriptVersion}
+   * from {@code build.gradle.kts}: PrintScript's jars have no {@code Implementation-Version} nor a
+   * constant with it.
+   */
+  @Override
+  public String engineVersion() {
+    return ENGINE_VERSION;
+  }
+
+  private static String readEngineVersion() {
+    Properties properties = new Properties();
+    try (InputStream in = PrintScriptEngine.class.getResourceAsStream(VERSION_RESOURCE)) {
+      if (in == null) {
+        throw new IllegalStateException(
+            VERSION_RESOURCE + " is missing: it lives next to this class in src/main/resources");
+      }
+      properties.load(in);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    String version = properties.getProperty("version", "").strip();
+    if (version.isEmpty() || version.contains("${")) {
+      throw new IllegalStateException(
+          VERSION_RESOURCE + " has no version: the build fills it in (processResources)");
+    }
+    return version;
   }
 
   private static LanguageVersion parseVersion(String version) {
