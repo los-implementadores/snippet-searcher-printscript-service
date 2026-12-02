@@ -48,8 +48,9 @@ org.snippetsearcher.printscript
 │   │   └── messaging/       SnippetSaved, SnippetNeedsFormat, sus handlers y FormatFinished
 │   ├── linting/             SnippetLinter
 │   │   └── messaging/       SnippetSaved, SnippetNeedsLint, sus handlers y LintFinished
-│   └── testing/             TestRunner
-│       └── api/             TestRunController, request y response
+│   ├── testing/             TestRunner
+│   │   └── api/             TestRunController, request y response
+│   └── parserrelease/       al arrancar, publica parser-released si cambió la versión de PrintScript
 ├── core/                    lo que usan las features
 │   ├── language/            el puerto LanguageEngine y su adapter de PrintScript
 │   ├── rules/               las reglas de cada usuario (RulesService, persistencia, RulesChanged)
@@ -64,8 +65,9 @@ org.snippetsearcher.printscript
     └── assets/              adapter de SourceStore al asset service de la cátedra
 ```
 
-- Features (`feature/`): `validation`, `formatting` y `testing`, cada una con su endpoint, y
-  `linting`, que lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)). Dentro de cada
+- Features (`feature/`): `validation`, `formatting` y `testing`, cada una con su endpoint,
+  `linting`, que lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)), y `parserrelease`,
+  que corre al arrancar (ver [Parser nuevo](#parser-nuevo)). Dentro de cada
   feature, `api/` es lo que entra por HTTP (controllers, requests, responses), `messaging/` lo que
   entra por eventos (mensajes, handlers, `*Finished`), y la lógica queda en la raíz de la feature.
 - Núcleo (`core/`): `language`, `rules`, `storage` y `shared`.
@@ -375,6 +377,33 @@ snippets. snippets sabe cuáles son, así que acá solo se avisa qué cambió:
 - Lo publica `core.rules.RulesService.replace` con `messaging.EventPublisher` (núcleo →
   `messaging`, que ArchUnit ya permite: `messaging` no es infraestructura y no depende de ningún
   módulo).
+
+### Parser nuevo
+
+Con cada versión nueva de PrintScript hay que volver a validar todos los snippets: el mismo código
+puede dar otro resultado. snippets sabe cuáles son, así que acá solo se avisa:
+
+| Cuándo | Publica en `printscript.out` |
+|---|---|
+| El primer arranque con una versión de PrintScript que no se había anunciado | `parser-released {language: "printscript", version: "2.0.0"}` |
+
+- `version` es la de la librería (`org.printscript:runner`), no la del lenguaje del snippet (`1.0`,
+  `1.1`). snippets responde con un `snippet-needs-lint` por cada snippet de PrintScript, que atiende
+  [Lint asincrónico](#lint-asincrónico).
+- **De dónde sale la versión.** Los jars de PrintScript no tienen `Implementation-Version` ni una
+  constante. `processResources` completa `core/language/printscript-version.properties` con
+  `printScriptVersion` de `build.gradle.kts`, y `PrintScriptEngine.engineVersion()` lo lee. El build
+  falla si es un SNAPSHOT.
+- **Una sola vez, aunque arranquen varias réplicas.** `feature.parserrelease.ParserReleases`, en una
+  transacción, hace `INSERT ... ON CONFLICT DO NOTHING` en `parser_release` (primary key `(language,
+  version)`) y publica por el outbox solo si insertó la fila. Si falla la publicación, no queda la
+  fila y el próximo arranque lo vuelve a intentar.
+- Si falla (la base está caída), el servicio no arranca: el contenedor se reinicia y lo intenta de
+  nuevo, así una versión nunca queda sin anunciar.
+- **Volver a una versión anterior no se anuncia**, porque su fila ya existe. Si hiciera falta, se
+  borra la fila de esa versión y se reinicia.
+- En los tests está apagado (`parser-release.enabled=false`), porque muchos usan un `LanguageEngine`
+  de mentira. `feature/parserrelease/ParserReleaseTest` lo prende.
 
 ### Sumar un handler
 

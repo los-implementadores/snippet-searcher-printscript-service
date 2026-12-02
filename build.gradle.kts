@@ -34,6 +34,10 @@ repositories {
 // A release, never a SNAPSHOT: the service has to know exactly which parser it runs (issue #12).
 val printScriptVersion = "2.0.0"
 
+// Enforced: parser-released goes out once per version, so a SNAPSHOT that changed under the same
+// version would never be announced again.
+check(!printScriptVersion.endsWith("-SNAPSHOT")) { "PrintScript has to be a release: $printScriptVersion" }
+
 // New Relic agent: resolved by Gradle but kept off the classpath. The Dockerfile attaches it with
 // -javaagent (see copyNewRelic).
 val newRelic: Configuration by configurations.creating {
@@ -95,6 +99,15 @@ spotless {
         removeUnusedImports()
         trimTrailingWhitespace()
         endWithNewline()
+    }
+}
+
+// PrintScript's jars carry neither an Implementation-Version nor a version constant, so the
+// version above goes into a resource that core/language/PrintScriptEngine reads (engineVersion).
+tasks.processResources {
+    inputs.property("printScriptVersion", printScriptVersion)
+    filesMatching("**/printscript-version.properties") {
+        expand("printScriptVersion" to printScriptVersion)
     }
 }
 

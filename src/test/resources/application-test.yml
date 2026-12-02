@@ -26,3 +26,8 @@ management:
   health:
     redis:
       enabled: false
+
+# Announcing the engine version at startup (feature/parserrelease) needs a real engine: many tests
+# mock LanguageEngine. ParserReleaseTest turns it on.
+parser-release:
+  enabled: false

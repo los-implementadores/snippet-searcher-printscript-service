@@ -105,4 +105,12 @@ public interface LanguageEngine {
 
   /** Every formatting rule the engine knows, in the order it applies them. */
   List<RuleSpec> formatRuleSpecs();
+
+  /**
+   * Version of the library behind the engine (the parser, the linter, the formatter...), e.g.
+   * {@code 2.0.0}. Not to be confused with the language versions a snippet is written in ({@code
+   * 1.0}, {@code 1.1}): a new engine version can change results for the same snippet, so every
+   * snippet has to be checked again (issue #12).
+   */
+  String engineVersion();
 }
