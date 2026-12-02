@@ -292,10 +292,11 @@ class LintHandlersTest {
     dispatcher.dispatch(new EventMessage(messageId, type, "corr-" + snippetId, payload));
   }
 
+  /** Formatting also answers {@code snippet-saved}; only the {@code lint-finished} is read here. */
   private JsonNode lintFinished() {
-    List<Map<String, Object>> published = outbox();
+    List<Map<String, Object>> published =
+        outbox().stream().filter(row -> LintFinished.TYPE.equals(row.get("type"))).toList();
     assertThat(published).hasSize(1);
-    assertThat(published.get(0).get("type")).isEqualTo(LintFinished.TYPE);
     return json.readTree((String) published.get(0).get("payload"));
   }
 

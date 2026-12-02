@@ -210,17 +210,22 @@ sus payloads, está en el
 
 Cada entrada tiene los campos `id`, `type`, `correlationId` y `payload` (JSON).
 
-**Al leer** (`InboundStreamConsumer` → `MessageDispatcher` → un `MessageHandler`):
+**Al leer** (`InboundStreamConsumer` → `MessageDispatcher` → los `MessageHandler` del tipo):
 
 - **Se ignoran** (ack y se saltean, sin dead letter) los tipos sin handler y los eventos cuyo
   `payload.language` no es `printscript`: el stream es de snippets y trae todos los lenguajes.
 - **Una sola vez por `id`.** El `id` se guarda en `processed_message` en la misma transacción que lo
-  que hace el handler, así que una entrega repetida se saltea.
+  que hacen los handlers, así que una entrega repetida se saltea.
+- **Varios handlers por tipo.** `snippet-saved` lo atienden lint y format, cada uno en su módulo.
+  Corren todos en la misma transacción, con un solo registro en `processed_message`. Si uno falla,
+  se deshace todo y se reintenta el mensaje entero: los resultados llevan su revision, así que
+  repetir uno no rompe nada.
 - **Ack manual** después de procesar. Si el handler falla, el mensaje queda pendiente y se reintenta
   (`XCLAIM`) cuando pasó `EVENTS_RETRY_AFTER`. Después de `EVENTS_MAX_DELIVERIES` intentos va a
   `printscript.dead` con el `error`, el `sourceStream` y el `sourceEntryId`.
-- Un payload que no es JSON o que no pasa la validación (Bean Validation sobre el record del
-  handler) va directo a `printscript.dead`, sin reintentos.
+- Un payload que no es JSON o que no pasa la validación (Bean Validation sobre el record de
+  cualquiera de sus handlers) va directo a `printscript.dead`, sin reintentos. Se validan todos antes
+  de correr ninguno.
 
 **Al publicar** (`EventPublisher`): el evento se guarda en `outbox_message` en la misma transacción
 que el cambio que lo causó, y `OutboxRelay` lo copia a `printscript.out`. Se publica al menos una
@@ -237,8 +242,9 @@ reintentos o el dead letter) y lo que snippets hizo con el resultado. Un evento 
 `snippet-saved` y `snippet-needs-*` no traen el código: traen `contentKey: {container, key}`, la
 clave del blob en el [asset service](https://github.com/austral-ingsis/snippet-asset-service) de la
 cátedra, y printscript lo lee de `GET /v1/asset/{container}/{key}` (ADR-001 de infra, "Contrato: el
-código va por referencia"). snippets es dueño del bucket y de las claves: acá se usa la que llega y
-no se arma ninguna. El HTTP (`/validate`, `/format`, `/tests/run`) sigue recibiendo el código.
+código va por referencia"). El formateado tampoco vuelve en el evento: se escribe con `PUT` en el
+`formattedKey` que manda snippets (ver [Format asincrónico](#format-asincrónico)). snippets es dueño
+del bucket y de las claves: acá se usan las que llegan y no se arma ninguna. El HTTP (`/validate`, `/format`, `/tests/run`) sigue recibiendo el código.
 
 - **Streaming.** El body se lee como `InputStream` y llega como `Reader` al lexer
   (`storage.SourceStore` → `LanguageEngine.lint(Reader, ...)`): el código nunca está entero en
@@ -248,7 +254,7 @@ no se arma ninguna. El HTTP (`/validate`, `/format`, `/tests/run`) sigue recibie
   directo a `printscript.dead`.
 - **404** (el snippet se borró después del evento): se loguea, se confirma y se saltea, sin dead
   letter ni reintentos. No hay nada que lintear ni a quién avisar.
-- **Error de red, timeout o 5xx:** el handler falla y el mensaje se reintenta; después de
+- **Error de red, timeout o 5xx** (leyendo o escribiendo): el handler falla y el mensaje se reintenta; después de
   `EVENTS_MAX_DELIVERIES` va a `printscript.dead`. Lo mismo si la conexión se corta a mitad del body:
   no se publica como error de sintaxis del snippet.
 - La llamada lleva el `X-Correlation-Id` del evento y tiene timeouts propios
@@ -283,9 +289,41 @@ reglas de lint del `ownerId` (`RulesService.lintConfig`) y devuelve el revision 
 - Una versión desconocida o reglas que el engine rechaza no se arreglan reintentando: el mensaje va
   directo a `printscript.dead`.
 
+### Format asincrónico
+
+`formatting/` responde `snippet-saved` y `snippet-needs-format` con un `format-finished`. Formatea
+con las reglas de formato del `ownerId` (`RulesService.formatConfig`), escribe el resultado en el
+asset service en `formattedKey` y devuelve el revision que recibió:
+
+| Recibe | Revision que devuelve | Publica |
+|---|---|---|
+| `snippet-saved {snippetId, ownerId, language, version, contentKey, formattedKey, lintRevision, formatRevision}` | `formatRevision` | `format-finished {snippetId, revision, formattedKey}` |
+| `snippet-needs-format {snippetId, ownerId, language, version, contentKey, formattedKey, revision}` | `revision` | ídem |
+
+```json
+{ "snippetId": "4f2a…", "revision": 3, "formattedKey": { "container": "snippets", "key": "4f2a….formatted.3" } }
+```
+
+- **`formattedKey` exacto.** El `format-finished` trae exactamente el `formattedKey` que llegó.
+  snippets lo compara con la clave que dio para esa revisión (la clave lleva la revisión adentro,
+  así un resultado viejo que llega tarde no pisa uno nuevo) y, si no coincide, lo manda a su dead
+  letter.
+- **Escritura.** `PUT /v1/asset/{container}/{key}` (`SourceStore.write`), `application/octet-stream`;
+  el asset service contesta 201. El formateado va primero a un archivo temporal y se sube cuando el
+  snippet está entero formateado: un snippet que no parsea a la mitad no deja medio archivo en el
+  bucket, y el código nunca está entero en memoria.
+- **Un snippet que no parsea** no se puede formatear: no se publica nada, se loguea y no se
+  reintenta (el mensaje se confirma).
+- **Si falla la escritura** (red, timeout, 5xx): reintento y, después de `EVENTS_MAX_DELIVERIES`,
+  `printscript.dead`. Como lint y format comparten la transacción, se reintentan los dos.
+- **404 del original**, versión desconocida o reglas inválidas: igual que en lint.
+- **Transición.** Un evento sin `formattedKey` (snippets todavía manda `content`) se responde como
+  antes, con el formateado en el evento: `format-finished {snippetId, revision, content}`.
+
 ### Sumar un handler
 
-Un bean `MessageHandler<T>` por tipo de evento. El dispatcher lo encuentra solo:
+Un bean `MessageHandler<T>` por tipo de evento y módulo. Puede haber varios para el mismo tipo (lint
+y format atienden `snippet-saved`): el dispatcher los encuentra solos y los corre a todos:
 
 ```java
 @Component
@@ -309,7 +347,12 @@ record SnippetSaved(@NotNull UUID snippetId, @NotBlank String language, @NotBlan
 - El payload es un record con anotaciones de Bean Validation: lo que no cumple va al dead letter.
 - `handle` corre dentro de la transacción del dispatcher, con el `correlationId` en el MDC. Lo que
   publique con `EventPublisher` sale solo si la transacción hace commit.
-- Para reintentar, que tire una excepción. Dos handlers para el mismo tipo hacen fallar el arranque.
+- Para reintentar, que tire una excepción. Si hay varios handlers para el tipo, se reintenta el
+  mensaje entero, así que cada uno tiene que poder repetirse sin romper nada.
+- Cada módulo tiene su propio record del payload (`linting.SnippetSaved` y
+  `formatting.SnippetSaved`): los features no dependen entre sí. Los beans de handlers con el mismo
+  nombre de clase en dos paquetes chocan, así que cada uno tiene un nombre propio
+  (`SnippetSavedHandler`, `SnippetSavedFormatHandler`).
 - En los tests, `events.enabled` está apagado: se llama al `MessageDispatcher` con un
   `EventMessage` y se lee `outbox_message`. `events/RedisStreamsTest` prueba la infraestructura con
   un Redis real (Testcontainers).

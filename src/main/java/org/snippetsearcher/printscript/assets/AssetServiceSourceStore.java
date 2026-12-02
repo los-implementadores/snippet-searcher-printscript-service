@@ -5,23 +5,27 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import org.snippetsearcher.printscript.http.ServiceClientFactory;
 import org.snippetsearcher.printscript.storage.ContentKey;
 import org.snippetsearcher.printscript.storage.SourceNotFoundException;
 import org.snippetsearcher.printscript.storage.SourceStore;
 import org.snippetsearcher.printscript.storage.SourceUnavailableException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * {@link SourceStore} backed by the course's asset service ({@code GET
- * /v1/asset/{container}/{key}}). The body is not buffered: the reader returned reads it from the
- * connection as the lexer asks for it, and closing the reader closes the connection.
+ * {@link SourceStore} backed by the course's asset service: {@code GET /v1/asset/{container}/{key}}
+ * to read and {@code PUT} to the same path to write (it answers 201). Bodies are not buffered: the
+ * reader returned reads it from the connection as the lexer asks for it, and closing the reader
+ * closes the connection; a write sends the file as it reads it.
  *
  * <p>The client forwards the correlation id ({@link ServiceClientFactory}), so the asset service's
  * logs share it.
@@ -60,6 +64,26 @@ class AssetServiceSourceStore implements SourceStore {
     } catch (IOException e) {
       response.close();
       throw new SourceUnavailableException("Could not read " + describe(key), e);
+    }
+  }
+
+  @Override
+  public void write(ContentKey key, Path content) {
+    HttpStatusCode status;
+    try {
+      status =
+          client
+              .put()
+              .uri(PATH, key.container(), key.key())
+              .contentType(MediaType.APPLICATION_OCTET_STREAM)
+              .body(new FileSystemResource(content))
+              .exchange((request, response) -> response.getStatusCode());
+    } catch (RestClientException e) {
+      throw new SourceUnavailableException("Could not write " + describe(key), e);
+    }
+    if (!status.is2xxSuccessful()) {
+      throw new SourceUnavailableException(
+          "Asset service answered " + status.value() + " writing " + describe(key));
     }
   }
 

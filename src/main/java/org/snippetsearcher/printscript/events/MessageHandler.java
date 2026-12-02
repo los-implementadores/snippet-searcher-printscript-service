@@ -3,10 +3,11 @@ package org.snippetsearcher.printscript.events;
 import java.util.function.Consumer;
 
 /**
- * Handles one message type of the inbound stream ({@code snippets.out}). Register one bean per
- * type: {@link MessageDispatcher} routes each message to the handler of its type, inside a
- * transaction, with the message's correlation id in the MDC. A handler that publishes a result
- * calls {@link EventPublisher} in that same transaction.
+ * Handles one message type of the inbound stream ({@code snippets.out}). Register a bean per type
+ * and feature; a type can have several (lint and format both handle {@code snippet-saved}). {@link
+ * MessageDispatcher} routes each message to every handler of its type, inside one transaction, with
+ * the message's correlation id in the MDC. A handler that publishes a result calls {@link
+ * EventPublisher} in that same transaction.
  *
  * <p>The handler only sees messages of this service's language, and each message at most once
  * (redeliveries are skipped). Throwing makes the message be retried; an invalid payload goes to the
