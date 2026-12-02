@@ -550,6 +550,31 @@ CI se sube como el artifact `coverage-report`.
 Los tags con sha no cambian: sirven para volver a una versión anterior. El repo del template no publica
 imágenes.
 
+El workflow (`.github/workflows/ci-cd.yml`) tiene dos jobs:
+
+- **Build & Test** corre `./gradlew build copyNewRelic`: compila, chequea formato, Checkstyle, PMD
+  y ArchUnit, corre los tests y aplica el mínimo de cobertura. En un push a `dev` o `main` además
+  sube como artifact (`app`) el jar (`build/libs/app.jar`) y el agente de New Relic
+  (`build/newrelic`).
+- **Publish image** (solo en push) baja ese artifact y arma la imagen con él, sin correr Gradle. El
+  Dockerfile compila en el stage `app`. El CI lo reemplaza con un build context del mismo nombre
+  (`build-contexts: app=app-build`), así que la imagen lleva el jar del mismo commit y del mismo run
+  que pasó los tests. Este job no recibe las credenciales de GitHub Packages: si por error intentara
+  compilar, fallaría en vez de bajar todo de nuevo.
+
+Localmente, `docker compose up --build` sigue compilando desde el código. Para armar la imagen con un
+jar que ya compilaste, como hace el CI:
+
+```bash
+./gradlew bootJar copyNewRelic && docker build --build-context app=build -t printscript .
+```
+
+**Cache de Gradle.** `setup-gradle` guarda el Gradle User Home en el cache de GitHub Actions. Por
+defecto solo lo escribe la rama default (`main`). Acá también lo escribe `dev`
+(`cache-read-only` es falso en `main` y `dev`). Las PR lo leen de su rama base y no lo escriben. Así
+casi no se baja nada de Maven Central, que limita los requests por IP y ya devolvió 429 en los runners
+compartidos de GitHub. En el log del paso *Setup Gradle* se ve "Restored Gradle User Home from cache".
+
 Las imágenes de un repo privado son privadas. Para que las VMs las bajen, en cada VM:
 `docker login ghcr.io` con un token personal con scope `read:packages`.
 
