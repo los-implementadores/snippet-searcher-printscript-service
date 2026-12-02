@@ -36,7 +36,7 @@ jobs:
         # Caches dependencies and validates the Gradle wrapper checksum.
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build (compile + spotless + checkstyle + pmd + test)
+      - name: Build (compile + spotless + checkstyle + pmd + test + coverage)
         run: ./gradlew build --no-daemon --stacktrace
         env:
           GITHUB_ACTOR: ${{ github.actor }}
@@ -49,6 +49,16 @@ jobs:
         with:
           name: test-reports
           path: build/reports/tests/test
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload coverage report
+        # The JaCoCo HTML report, also when the coverage minimum fails the build.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: build/reports/jacoco/test/html
           if-no-files-found: ignore
           retention-days: 7
 
