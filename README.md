@@ -38,8 +38,10 @@ El servicio es un monolito modular partido por dominio. Cada paquete bajo
 - Features: `validation`, `formatting` y `testing`, cada una con su endpoint, y `linting`, que
   lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)).
 - Núcleo: `language` (el puerto `LanguageEngine` y su adapter de PrintScript), `rules` (las reglas de
-  cada usuario) y `shared` (errores).
-- Infraestructura del template: `auth`, `observability` y `http`.
+  cada usuario), `storage` (el puerto `SourceStore`, que lee el código de un snippet por su clave) y
+  `shared` (errores).
+- Infraestructura: la del template, `auth`, `observability` y `http`, y `assets`, el adapter de
+  `SourceStore` al asset service de la cátedra.
 - Eventos: `events` (Redis Streams, ver [Eventos](#eventos)). Los handlers de cada módulo lo usan.
 
 Las reglas que mantienen esa forma son tests de ArchUnit en
@@ -52,7 +54,7 @@ rompe una, el build falla con el nombre de la regla, el porqué y la línea que 
 | `validation`, `formatting`, `testing` y `linting` no dependen entre sí | Son features independientes: una se puede cambiar o sacar sin tocar las otras. Lo que comparten va a `language/` o a `rules/` |
 | Solo `rules` usa `UserRuleRepository` y `UserRule` | `rules/` es dueño de cómo se guardan las reglas. Los demás usan `RulesService`, así la tabla puede cambiar sin romperlos |
 | Los controllers (`*Controller`) no dependen de repositorios | Un controller solo traduce HTTP. La persistencia pasa por un servicio, que es donde viven las reglas de negocio y las transacciones |
-| Las features y el núcleo no dependen de `auth`, `observability` ni `http` | La infraestructura se engancha por configuración (filtros, interceptores). El dominio recibe el usuario y el correlation id de Spring, no de esos paquetes |
+| Las features y el núcleo no dependen de `auth`, `observability`, `http` ni `assets` | La infraestructura se engancha por configuración (filtros, interceptores). El dominio recibe el usuario y el correlation id de Spring, no de esos paquetes |
 | `events` no depende de ningún otro módulo | Es plomería genérica (streams, reintentos, outbox). Los handlers de cada módulo dependen de `events`, nunca al revés |
 | Los `MessageHandler` no usan repositorios de otros módulos | Un handler es un punto de entrada, como un controller: usa los servicios de dominio de los otros módulos, que son dueños de sus tablas y sus transacciones |
 | Toda clase está en el paquete raíz o en un módulo conocido | Un paquete nuevo obliga a decidir dónde va: se suma a una de las listas de `ArchitectureTest` y se le escriben sus reglas |
@@ -230,6 +232,28 @@ aparecen el request HTTP que originó el evento en snippets, el handler que lo p
 reintentos o el dead letter) y lo que snippets hizo con el resultado. Un evento que llega sin
 `correlationId` usa su `id`.
 
+### El código va por referencia (claim check)
+
+`snippet-saved` y `snippet-needs-*` no traen el código: traen `contentKey: {container, key}`, la
+clave del blob en el [asset service](https://github.com/austral-ingsis/snippet-asset-service) de la
+cátedra, y printscript lo lee de `GET /v1/asset/{container}/{key}` (ADR-001 de infra, "Contrato: el
+código va por referencia"). snippets es dueño del bucket y de las claves: acá se usa la que llega y
+no se arma ninguna. El HTTP (`/validate`, `/format`, `/tests/run`) sigue recibiendo el código.
+
+- **Streaming.** El body se lee como `InputStream` y llega como `Reader` al lexer
+  (`storage.SourceStore` → `LanguageEngine.lint(Reader, ...)`): el código nunca está entero en
+  memoria.
+- **Transición.** Mientras snippets siga mandando `content`, un evento sin `contentKey` usa
+  `content`. Si vienen los dos, gana `contentKey`. Sin ninguno de los dos, el payload es inválido y va
+  directo a `printscript.dead`.
+- **404** (el snippet se borró después del evento): se loguea, se confirma y se saltea, sin dead
+  letter ni reintentos. No hay nada que lintear ni a quién avisar.
+- **Error de red, timeout o 5xx:** el handler falla y el mensaje se reintenta; después de
+  `EVENTS_MAX_DELIVERIES` va a `printscript.dead`. Lo mismo si la conexión se corta a mitad del body:
+  no se publica como error de sintaxis del snippet.
+- La llamada lleva el `X-Correlation-Id` del evento y tiene timeouts propios
+  (`ASSET_SERVICE_CONNECT_TIMEOUT`, `ASSET_SERVICE_READ_TIMEOUT`).
+
 ### Lint asincrónico
 
 `linting/` responde `snippet-saved` y `snippet-needs-lint` con un `lint-finished`. Lintea con las
@@ -237,8 +261,21 @@ reglas de lint del `ownerId` (`RulesService.lintConfig`) y devuelve el revision 
 
 | Recibe | Revision que devuelve | Publica |
 |---|---|---|
-| `snippet-saved {snippetId, ownerId, language, version, content, lintRevision, formatRevision}` | `lintRevision` | `lint-finished {snippetId, revision, violations: [{rule, message, line, column}]}` |
-| `snippet-needs-lint {snippetId, ownerId, language, version, content, revision}` | `revision` | ídem |
+| `snippet-saved {snippetId, ownerId, language, version, contentKey, content, lintRevision, formatRevision}` | `lintRevision` | `lint-finished {snippetId, revision, violations: [{rule, message, line, column}]}` |
+| `snippet-needs-lint {snippetId, ownerId, language, version, contentKey, content, revision}` | `revision` | ídem |
+
+`contentKey` es `{container, key}`; hace falta `contentKey` o `content` (ver arriba). Por ejemplo:
+
+```json
+{
+  "snippetId": "4f2a…",
+  "ownerId": "auth0|…",
+  "language": "printscript",
+  "version": "1.1",
+  "contentKey": { "container": "snippets", "key": "4f2a…" },
+  "revision": 12
+}
+```
 
 - `violations` vacío: el snippet cumple las reglas.
 - Un snippet que no compila también es un resultado: el `lint-finished` trae el error como única
@@ -298,7 +335,7 @@ una vez, y después `GITHUB_ACTOR=tu-usuario GITHUB_TOKEN=$(gh auth token) ./gra
 Con la app en la IDE o con Gradle, y la base y Redis en Docker:
 
 ```bash
-docker compose up -d db redis
+docker compose up -d db redis asset-service
 ./gradlew bootRun
 ```
 
@@ -323,6 +360,9 @@ Para conseguir un token y probar con `curl`, seguí el README de
 | `PORT` / `DB_PORT` | `8080` / `5432` | Puertos en tu máquina, para levantar varios servicios a la vez |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Separados por coma. Vacío: ningún origen externo |
 | `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | Redis de los streams |
+| `ASSET_SERVICE_URL` | `http://localhost:${ASSET_SERVICE_PORT}` | Asset service de la cátedra, de donde se lee el código de los eventos |
+| `ASSET_SERVICE_PORT` | `8081` | Puerto del asset service del `docker-compose.yml` en tu máquina |
+| `ASSET_SERVICE_CONNECT_TIMEOUT` / `ASSET_SERVICE_READ_TIMEOUT` | `2s` / `10s` | Timeouts de la llamada al asset service. El de lectura vale para cada lectura del body, no para la descarga entera |
 | `EVENTS_ENABLED` | `true` | Prende el consumer de `snippets.out` y el relay del outbox |
 | `EVENTS_INBOUND_STREAM` | `snippets.out` | Stream que lee |
 | `EVENTS_OUTBOUND_STREAM` | `printscript.out` | Stream donde publica |

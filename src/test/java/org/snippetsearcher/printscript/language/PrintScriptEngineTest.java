@@ -3,6 +3,11 @@ package org.snippetsearcher.printscript.language;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.IOException;
+import java.io.Reader;
+import java.io.StringReader;
+import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -98,10 +103,48 @@ class PrintScriptEngineTest {
           .extracting(Violation::rule)
           .isEqualTo(LanguageEngine.SYNTAX_ERROR);
     }
+
+    @Test
+    void readsTheSnippetFromAReader() {
+      String snippet = "let my_name: string = \"a\";\nprintln(my_name + \"b\");\n";
+
+      assertThat(engine.lint(new StringReader(snippet), "1.0", engine.defaultLintRules()))
+          .isEqualTo(engine.lint(snippet, "1.0", engine.defaultLintRules()));
+    }
+
+    @Test
+    void aReaderThatFailsIsNotAnErrorOfTheSnippet() {
+      Reader failsHalfway = failingAfter("let x: number");
+
+      assertThatThrownBy(() -> engine.lint(failsHalfway, "1.0", engine.defaultLintRules()))
+          .isInstanceOf(UncheckedIOException.class)
+          .hasRootCauseMessage("Read timed out");
+    }
   }
 
   @Nested
   class Format {
+
+    @Test
+    void readsAndWritesAsItGoes() {
+      StringWriter target = new StringWriter();
+
+      engine.format(
+          new StringReader("let x:number=5;println(x);"),
+          "1.0",
+          engine.defaultFormatRules(),
+          target);
+
+      assertThat(target.toString()).contains("let x: number = 5;\n").contains("println(x);");
+    }
+
+    @Test
+    void aReaderThatFailsIsNotAnInvalidSnippet() {
+      Reader failsHalfway = failingAfter("let x: number");
+
+      assertThatThrownBy(() -> engine.format(failsHalfway, "1.0", Map.of(), new StringWriter()))
+          .isInstanceOf(UncheckedIOException.class);
+    }
 
     @Test
     void formatsWithTheDefaultRules() {
@@ -237,5 +280,26 @@ class PrintScriptEngineTest {
             new RuleSpec("indentSize", RuleSpec.ValueType.INTEGER, "indentSize"),
             new RuleSpec("spaceBeforeColon", RuleSpec.ValueType.BOOLEAN, "spaceBeforeColon"),
             RuleSpec.flag("if-brace-same-line"));
+  }
+
+  /** Reads {@code text} and then fails, like a connection that drops halfway. */
+  private static Reader failingAfter(String text) {
+    return new Reader() {
+      private final Reader start = new StringReader(text);
+
+      @Override
+      public int read(char[] buffer, int offset, int length) throws IOException {
+        int read = start.read(buffer, offset, length);
+        if (read < 0) {
+          throw new IOException("Read timed out");
+        }
+        return read;
+      }
+
+      @Override
+      public void close() {
+        // Nothing to release
+      }
+    };
   }
 }

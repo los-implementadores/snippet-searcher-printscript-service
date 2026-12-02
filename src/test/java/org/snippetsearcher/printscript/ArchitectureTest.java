@@ -37,10 +37,14 @@ class ArchitectureTest {
       List.of("validation", "formatting", "testing", "linting");
 
   /** Modules the features build on. */
-  private static final List<String> CORE = List.of("language", "rules", "shared");
+  private static final List<String> CORE = List.of("language", "rules", "storage", "shared");
 
-  /** Cross-cutting infrastructure that comes from the template. */
-  private static final List<String> INFRASTRUCTURE = List.of("auth", "observability", "http");
+  /**
+   * Cross-cutting infrastructure that comes from the template, and the adapters to other services
+   * ({@code assets}: the asset service behind {@code storage.SourceStore}).
+   */
+  private static final List<String> INFRASTRUCTURE =
+      List.of("auth", "observability", "http", "assets");
 
   /**
    * Redis Streams plumbing (#8): the consumer, the dispatcher and the outbox. Features build on it
