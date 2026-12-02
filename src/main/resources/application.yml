@@ -35,14 +35,14 @@ spring:
       timeout: 2s
   http:
     clients:
-      # Applies to every RestClient (see http/ServiceClientFactory). Without a read timeout, a
-      # service that hangs keeps this one's request threads waiting forever.
+      # Applies to every RestClient (see infrastructure/http/ServiceClientFactory). Without a read
+      # timeout, a service that hangs keeps this one's request threads waiting forever.
       connect-timeout: 2s
       read-timeout: 10s
 
 # Redis Streams, without a mediator (snippet-searcher-infra ADR-001): this service reads what the
 # snippets service publishes, with its own consumer group, and publishes its results to its own
-# stream. See events/ and the README.
+# stream. See messaging/ and the README.
 events:
   enabled: ${EVENTS_ENABLED:true}
   inbound-stream: ${EVENTS_INBOUND_STREAM:snippets.out}
@@ -56,7 +56,8 @@ events:
   poll-interval-ms: ${EVENTS_POLL_INTERVAL_MS:500}
 
 # The course's asset service, where the snippets service keeps each snippet's code. Events carry
-# its key (contentKey) and this service reads the code from here, as a stream (storage/, assets/).
+# its key (contentKey) and this service reads the code from here, as a stream (core/storage/,
+# infrastructure/assets/).
 asset-service:
   url: ${ASSET_SERVICE_URL:http://localhost:${ASSET_SERVICE_PORT:8081}}
   connect-timeout: ${ASSET_SERVICE_CONNECT_TIMEOUT:2s}
@@ -68,7 +69,7 @@ cors:
 
 logging:
   pattern:
-    # Every line carries the request's correlation id and user (see observability/)
+    # Every line carries the request's correlation id and user (see infrastructure/observability/)
     correlation: "[%X{correlationId:-},%X{userId:-}] "
 
 management:
@@ -82,7 +83,7 @@ management:
       probes:
         enabled: true
 
-# Limits of each snippet run (language/ExecutionLimits), so one snippet cannot take the service
+# Limits of each snippet run (core/language/ExecutionLimits), so one snippet cannot take the service
 execution:
   timeout: ${EXECUTION_TIMEOUT:5s}
   max-outputs: ${EXECUTION_MAX_OUTPUTS:1000}

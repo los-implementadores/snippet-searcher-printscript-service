@@ -16,33 +16,63 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 
 | Pieza | Dónde | Qué hace |
 |---|---|---|
-| Resource server de Auth0 | `auth/SecurityConfig` | Todo pide `Authorization: Bearer <jwt>` salvo `/actuator/health`. Valida firma, `iss`, `aud` y `exp`. Stateless, sin CSRF |
-| CORS | `auth/CorsProperties` | Orígenes permitidos por `CORS_ALLOWED_ORIGINS` (el dev server de Vite). Detrás del proxy no hace falta |
-| Correlation id | `observability/CorrelationIdFilter` | Lee o genera `X-Correlation-Id`, lo devuelve en la respuesta y lo pone en el MDC. Es el mismo header que usa el asset service de la cátedra |
-| Usuario en los logs | `observability/UserMdcFilter` | Pone el `sub` del token en el MDC (`userId`) |
-| Log por request | `observability/RequestLogFilter` | `GET /snippets -> 200 (12 ms)`: 5xx como error y 4xx como warning. Sin query string y sin health checks |
-| Llamadas a otros servicios | `http/ServiceClientFactory` | `RestClient` que reenvía el JWT del usuario y el correlation id. Timeouts: 2 s para conectar y 10 s de lectura |
-| Errores RFC 7807 | `shared/ApiExceptionHandler` | Las excepciones de `shared/` salen como `application/problem+json` (404, 403, 400, 502), igual que los errores de Spring |
+| Resource server de Auth0 | `infrastructure/auth/SecurityConfig` | Todo pide `Authorization: Bearer <jwt>` salvo `/actuator/health`. Valida firma, `iss`, `aud` y `exp`. Stateless, sin CSRF |
+| CORS | `infrastructure/auth/CorsProperties` | Orígenes permitidos por `CORS_ALLOWED_ORIGINS` (el dev server de Vite). Detrás del proxy no hace falta |
+| Correlation id | `infrastructure/observability/CorrelationIdFilter` | Lee o genera `X-Correlation-Id`, lo devuelve en la respuesta y lo pone en el MDC. Es el mismo header que usa el asset service de la cátedra |
+| Usuario en los logs | `infrastructure/observability/UserMdcFilter` | Pone el `sub` del token en el MDC (`userId`) |
+| Log por request | `infrastructure/observability/RequestLogFilter` | `GET /snippets -> 200 (12 ms)`: 5xx como error y 4xx como warning. Sin query string y sin health checks |
+| Llamadas a otros servicios | `infrastructure/http/ServiceClientFactory` | `RestClient` que reenvía el JWT del usuario y el correlation id. Timeouts: 2 s para conectar y 10 s de lectura |
+| Errores RFC 7807 | `core/shared/ApiExceptionHandler` | Las excepciones de `core/shared/` salen como `application/problem+json` (404, 403, 400, 502), igual que los errores de Spring |
 | Logs en JSON | `application-production.yml` | En la imagen de Docker cada línea es un JSON (ECS) con el MDC adentro. Localmente, texto con `[correlationId,userId]` |
 | New Relic | `newrelic/`, `Dockerfile` | El agente viene en la imagen, apagado hasta que el ambiente le pase `NEW_RELIC_AGENT_ENABLED=true` y la license key |
-| Eventos | `events/` | Lee `snippets.out` y publica en `printscript.out` por Redis Streams. Ver [Eventos](#eventos) |
+| Eventos | `messaging/` | Lee `snippets.out` y publica en `printscript.out` por Redis Streams. Ver [Eventos](#eventos) |
 | Health | Actuator | `/actuator/health`, `/actuator/health/liveness` y `/actuator/health/readiness` (para el healthcheck de Swarm) |
 | CI/CD | `.github/workflows/ci-cd.yml` | Ver [Ramas e imágenes](#ramas-e-imágenes) |
 | Git hooks | `hooks/` | El primer build configura `core.hooksPath`. pre-commit: formato, Checkstyle y PMD; pre-push: tests |
 
 ## Arquitectura
 
-El servicio es un monolito modular partido por dominio. Cada paquete bajo
-`org.snippetsearcher.printscript` es un módulo:
+El servicio es un monolito modular partido por dominio. Los módulos bajo
+`org.snippetsearcher.printscript` están agrupados, así el árbol muestra a qué grupo pertenece cada
+uno:
 
-- Features: `validation`, `formatting` y `testing`, cada una con su endpoint, y `linting`, que
-  lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)).
-- Núcleo: `language` (el puerto `LanguageEngine` y su adapter de PrintScript), `rules` (las reglas de
-  cada usuario), `storage` (el puerto `SourceStore`, que lee el código de un snippet por su clave) y
-  `shared` (errores).
-- Infraestructura: la del template, `auth`, `observability` y `http`, y `assets`, el adapter de
-  `SourceStore` al asset service de la cátedra.
-- Eventos: `events` (Redis Streams, ver [Eventos](#eventos)). Los handlers de cada módulo lo usan.
+```
+org.snippetsearcher.printscript
+├── Application
+├── feature/                 features independientes entre sí
+│   ├── validation/
+│   │   └── api/             ValidationController, request y response
+│   ├── formatting/          SnippetFormatter
+│   │   ├── api/             FormatController, request, response y FormatErrorResponse
+│   │   └── messaging/       SnippetSaved, SnippetNeedsFormat, sus handlers y FormatFinished
+│   ├── linting/             SnippetLinter
+│   │   └── messaging/       SnippetSaved, SnippetNeedsLint, sus handlers y LintFinished
+│   └── testing/             TestRunner
+│       └── api/             TestRunController, request y response
+├── core/                    lo que usan las features
+│   ├── language/            el puerto LanguageEngine y su adapter de PrintScript
+│   ├── rules/               las reglas de cada usuario (RulesService, persistencia, RulesChanged)
+│   │   └── api/             RulesController
+│   ├── storage/             el puerto SourceStore: lee el código de un snippet por su clave
+│   └── shared/              errores y ApiExceptionHandler
+├── messaging/               Redis Streams: consumer, dispatcher, MessageHandler y outbox
+└── infrastructure/          enganchada por configuración
+    ├── auth/                resource server y CORS
+    ├── observability/       correlation id, usuario en el MDC y log por request
+    ├── http/                RestClient hacia otros servicios
+    └── assets/              adapter de SourceStore al asset service de la cátedra
+```
+
+- Features (`feature/`): `validation`, `formatting` y `testing`, cada una con su endpoint, y
+  `linting`, que lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)). Dentro de cada
+  feature, `api/` es lo que entra por HTTP (controllers, requests, responses), `messaging/` lo que
+  entra por eventos (mensajes, handlers, `*Finished`), y la lógica queda en la raíz de la feature.
+- Núcleo (`core/`): `language`, `rules`, `storage` y `shared`.
+- Infraestructura (`infrastructure/`): la del template, `auth`, `observability` y `http`, y
+  `assets`, el adapter de `SourceStore` al asset service de la cátedra.
+- Eventos (`messaging/`): Redis Streams, ver [Eventos](#eventos). Los handlers de cada feature lo usan.
+
+Los tests replican la misma estructura. `FakeAssetService` y `TestEndpoints` quedan en la raíz.
 
 Las reglas que mantienen esa forma son tests de ArchUnit en
 [`ArchitectureTest`](src/test/java/org/snippetsearcher/printscript/ArchitectureTest.java). Si alguien
@@ -50,12 +80,12 @@ rompe una, el build falla con el nombre de la regla, el porqué y la línea que 
 
 | Regla | Por qué |
 |---|---|
-| Solo `language` depende de `org.printscript..` | PrintScript queda detrás del puerto `LanguageEngine`: cambiar o actualizar el lenguaje toca solo `language/` |
-| `validation`, `formatting`, `testing` y `linting` no dependen entre sí | Son features independientes: una se puede cambiar o sacar sin tocar las otras. Lo que comparten va a `language/` o a `rules/` |
-| Solo `rules` usa `UserRuleRepository` y `UserRule` | `rules/` es dueño de cómo se guardan las reglas. Los demás usan `RulesService`, así la tabla puede cambiar sin romperlos |
+| Solo `core/language` depende de `org.printscript..` | PrintScript queda detrás del puerto `LanguageEngine`: cambiar o actualizar el lenguaje toca solo `core/language/` |
+| Las features de `feature/` no dependen entre sí | Son features independientes: una se puede cambiar o sacar sin tocar las otras. Lo que comparten va a `core/language/` o a `core/rules/` |
+| Solo `core/rules` usa `UserRuleRepository` y `UserRule` | `core/rules/` es dueño de cómo se guardan las reglas. Los demás usan `RulesService`, así la tabla puede cambiar sin romperlos |
 | Los controllers (`*Controller`) no dependen de repositorios | Un controller solo traduce HTTP. La persistencia pasa por un servicio, que es donde viven las reglas de negocio y las transacciones |
-| Las features y el núcleo no dependen de `auth`, `observability`, `http` ni `assets` | La infraestructura se engancha por configuración (filtros, interceptores). El dominio recibe el usuario y el correlation id de Spring, no de esos paquetes |
-| `events` no depende de ningún otro módulo | Es plomería genérica (streams, reintentos, outbox). Los handlers de cada módulo dependen de `events`, nunca al revés |
+| `feature/` y `core/` no dependen de `infrastructure/` (`auth`, `observability`, `http` ni `assets`) | La infraestructura se engancha por configuración (filtros, interceptores). El dominio recibe el usuario y el correlation id de Spring, no de esos paquetes |
+| `messaging` no depende de ningún otro módulo | Es plomería genérica (streams, reintentos, outbox). Los handlers de cada módulo dependen de `messaging`, nunca al revés |
 | Los `MessageHandler` no usan repositorios de otros módulos | Un handler es un punto de entrada, como un controller: usa los servicios de dominio de los otros módulos, que son dueños de sus tablas y sus transacciones |
 | Toda clase está en el paquete raíz o en un módulo conocido | Un paquete nuevo obliga a decidir dónde va: se suma a una de las listas de `ArchitectureTest` y se le escriben sus reglas |
 
@@ -253,7 +283,7 @@ código va por referencia"). El formateado tampoco vuelve en el evento: se escri
 del bucket y de las claves: acá se usan las que llegan y no se arma ninguna. El HTTP (`/validate`, `/format`, `/tests/run`) sigue recibiendo el código.
 
 - **Streaming.** El body se lee como `InputStream` y llega como `Reader` al lexer
-  (`storage.SourceStore` → `LanguageEngine.lint(Reader, ...)`): el código nunca está entero en
+  (`core.storage.SourceStore` → `LanguageEngine.lint(Reader, ...)`): el código nunca está entero en
   memoria.
 - **Transición.** Mientras snippets siga mandando `content`, un evento sin `contentKey` usa
   `content`. Si vienen los dos, gana `contentKey`. Sin ninguno de los dos, el payload es inválido y va
@@ -268,7 +298,7 @@ del bucket y de las claves: acá se usan las que llegan y no se arma ninguna. El
 
 ### Lint asincrónico
 
-`linting/` responde `snippet-saved` y `snippet-needs-lint` con un `lint-finished`. Lintea con las
+`feature/linting/` responde `snippet-saved` y `snippet-needs-lint` con un `lint-finished`. Lintea con las
 reglas de lint del `ownerId` (`RulesService.lintConfig`) y devuelve el revision que recibió:
 
 | Recibe | Revision que devuelve | Publica |
@@ -297,7 +327,7 @@ reglas de lint del `ownerId` (`RulesService.lintConfig`) y devuelve el revision 
 
 ### Format asincrónico
 
-`formatting/` responde `snippet-saved` y `snippet-needs-format` con un `format-finished`. Formatea
+`feature/formatting/` responde `snippet-saved` y `snippet-needs-format` con un `format-finished`. Formatea
 con las reglas de formato del `ownerId` (`RulesService.formatConfig`), escribe el resultado en el
 asset service en `formattedKey` y devuelve el revision que recibió:
 
@@ -341,8 +371,9 @@ snippets. snippets sabe cuáles son, así que acá solo se avisa qué cambió:
   [Lint asincrónico](#lint-asincrónico) y [Format asincrónico](#format-asincrónico).
 - Se compara el mapa que recibe el engine antes y después de guardar, así que un `PUT` sin cambios
   reales no dispara el reproceso de todos los snippets.
-- Lo publica `rules.RulesService.replace` con `events.EventPublisher` (núcleo → `events`, que ArchUnit
-  ya permite: `events` no es infraestructura y no depende de ningún módulo).
+- Lo publica `core.rules.RulesService.replace` con `messaging.EventPublisher` (núcleo →
+  `messaging`, que ArchUnit ya permite: `messaging` no es infraestructura y no depende de ningún
+  módulo).
 
 ### Sumar un handler
 
@@ -373,12 +404,12 @@ record SnippetSaved(@NotNull UUID snippetId, @NotBlank String language, @NotBlan
   publique con `EventPublisher` sale solo si la transacción hace commit.
 - Para reintentar, que tire una excepción. Si hay varios handlers para el tipo, se reintenta el
   mensaje entero, así que cada uno tiene que poder repetirse sin romper nada.
-- Cada módulo tiene su propio record del payload (`linting.SnippetSaved` y
-  `formatting.SnippetSaved`): los features no dependen entre sí. Los beans de handlers con el mismo
+- Cada módulo tiene su propio record del payload (`feature.linting.messaging.SnippetSaved` y
+  `feature.formatting.messaging.SnippetSaved`): los features no dependen entre sí. Los beans de handlers con el mismo
   nombre de clase en dos paquetes chocan, así que cada uno tiene un nombre propio
   (`SnippetSavedHandler`, `SnippetSavedFormatHandler`).
 - En los tests, `events.enabled` está apagado: se llama al `MessageDispatcher` con un
-  `EventMessage` y se lee `outbox_message`. `events/RedisStreamsTest` prueba la infraestructura con
+  `EventMessage` y se lee `outbox_message`. `messaging/RedisStreamsTest` prueba la infraestructura con
   un Redis real (Testcontainers).
 
 ## Correr local
