@@ -119,11 +119,48 @@ tasks.withType<Test> {
     finalizedBy(tasks.jacocoTestReport)
 }
 
+// Classes with no logic of their own, left out of the coverage report and the minimum (issue #30):
+// the Spring Boot entry point, the @ConfigurationProperties records (*Properties: the values come
+// from the YAML) and SchedulingConfig (only annotations). Records with logic, such as
+// ExecutionLimits, are measured.
+val coverageExclusions =
+    listOf(
+        "org/snippetsearcher/printscript/Application.class",
+        "**/*Properties.class",
+        "**/SchedulingConfig.class",
+    )
+
+fun coveredClasses() = sourceSets.main.get().output.asFileTree.matching { exclude(coverageExclusions) }
+
 tasks.jacocoTestReport {
+    classDirectories.setFrom(coveredClasses())
     reports {
         xml.required.set(true)
         html.required.set(true)
     }
+}
+
+// Fails the build if coverage drops below the minimum, and says how much it got and how much was
+// required. The minimum goes up, never down: dev had 91.9% of lines and 81.0% of branches when it
+// was set (issue #30).
+tasks.jacocoTestCoverageVerification {
+    classDirectories.setFrom(coveredClasses())
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.85".toBigDecimal()
+            }
+            limit {
+                counter = "BRANCH"
+                minimum = "0.75".toBigDecimal()
+            }
+        }
+    }
+}
+
+tasks.check {
+    dependsOn(tasks.jacocoTestCoverageVerification)
 }
 
 // Fixed name so the Dockerfile doesn't depend on the project name or version.
