@@ -8,7 +8,8 @@ La arquitectura y cómo se comunica con los otros servicios están en
 [snippet-searcher-infra](https://github.com/los-implementadores/snippet-searcher-infra).
 
 Stack: Java 21, Spring Boot 4.1, Gradle (Kotlin DSL), Postgres + Flyway, JUnit 5. Mismas quality
-gates que PrintScript y el snippets service: Spotless (google-java-format), Checkstyle y PMD.
+gates que PrintScript y el snippets service: Spotless (google-java-format), Checkstyle y PMD,
+más un mínimo de cobertura con JaCoCo (ver [Cobertura](#cobertura)).
 
 Creado desde [snippet-searcher-service-template](https://github.com/los-implementadores/snippet-searcher-service-template).
 
@@ -28,7 +29,7 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 | Eventos | `messaging/` | Lee `snippets.out` y publica en `printscript.out` por Redis Streams. Ver [Eventos](#eventos) |
 | Health | Actuator | `/actuator/health`, `/actuator/health/liveness` y `/actuator/health/readiness` (para el healthcheck de Swarm) |
 | CI/CD | `.github/workflows/ci-cd.yml` | Ver [Ramas e imágenes](#ramas-e-imágenes) |
-| Git hooks | `hooks/` | El primer build configura `core.hooksPath`. pre-commit: formato, Checkstyle y PMD; pre-push: tests |
+| Git hooks | `hooks/` | El primer build configura `core.hooksPath`. pre-commit: formato, Checkstyle y PMD; pre-push: tests y mínimo de cobertura |
 
 ## Arquitectura
 
@@ -447,6 +448,24 @@ GPR_USER=tu-usuario GPR_KEY=ghp_... docker compose up --build
 Para conseguir un token y probar con `curl`, seguí el README de
 [auth0-integration](https://github.com/austral-ingsis/auth0-integration#how-to-use) (Auth0 CLI:
 `auth0 test token`).
+
+### Cobertura
+
+`./gradlew build` (y `check`) corre `jacocoTestCoverageVerification`. Si la cobertura baja del
+mínimo, el build falla y dice cuánto dio y cuánto se pedía. El hook de pre-push y el CI corren lo
+mismo.
+
+| Métrica | Mínimo | En `dev` al fijarlo |
+|---|---|---|
+| Líneas | 85% | 91.9% |
+| Ramas | 75% | 81.0% |
+
+El mínimo se sube, nunca se baja. No se miden las clases sin lógica propia: `Application`, los
+records de `@ConfigurationProperties` (`*Properties`) y `SchedulingConfig`. Los records con lógica,
+como `ExecutionLimits`, sí se miden.
+
+El reporte queda en `build/reports/jacoco/test/html/index.html` después de `./gradlew test`. En el
+CI se sube como el artifact `coverage-report`.
 
 ## Variables de entorno
 
