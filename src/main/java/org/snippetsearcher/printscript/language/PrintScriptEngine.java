@@ -1,8 +1,10 @@
 package org.snippetsearcher.printscript.language;
 
 import jakarta.annotation.PreDestroy;
+import java.io.Reader;
 import java.io.StringReader;
 import java.io.StringWriter;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -14,15 +16,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import org.printscript.interpreter.ExecutionException;
 import org.printscript.interpreter.ExecutionIo;
-import org.printscript.interpreter.semantic.SemanticException;
 import org.printscript.rules.RuleConfig;
 import org.printscript.rules.RuleDefinition;
 import org.printscript.rules.RuleValue;
 import org.printscript.runner.LanguageServices;
 import org.printscript.runner.LanguageVersion;
-import org.printscript.source.Position;
 import org.printscript.source.PrintScriptException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -61,23 +60,27 @@ public class PrintScriptEngine implements LanguageEngine {
       services.validation().validate(new StringReader(content), languageVersion);
       return List.of();
     } catch (PrintScriptException e) {
-      return List.of(toViolation(e));
+      return List.of(PrintScriptViolations.of(e));
     }
   }
 
   @Override
   public List<Violation> lint(String content, String version, Map<String, Object> rules) {
+    return lint(new StringReader(content), version, rules);
+  }
+
+  @Override
+  public List<Violation> lint(Reader source, String version, Map<String, Object> rules) {
     LanguageVersion languageVersion = parseVersion(version);
     RuleConfig config = RuleConfig.of(rules);
+    TrackedReader reader = new TrackedReader(source);
     try {
-      return services
-          .analysis()
-          .analyze(new StringReader(content), languageVersion, config)
-          .stream()
-          .map(PrintScriptEngine::toViolation)
+      return services.analysis().analyze(reader, languageVersion, config).stream()
+          .map(PrintScriptViolations::of)
           .toList();
     } catch (PrintScriptException e) {
-      return List.of(toViolation(e));
+      reader.rethrowReadFailure();
+      return List.of(PrintScriptViolations.of(e));
     } catch (IllegalArgumentException e) {
       throw new InvalidRulesException("Invalid lint rules: " + e.getMessage());
     }
@@ -85,14 +88,21 @@ public class PrintScriptEngine implements LanguageEngine {
 
   @Override
   public String format(String content, String version, Map<String, Object> rules) {
+    StringWriter target = new StringWriter();
+    format(new StringReader(content), version, rules, target);
+    return target.toString();
+  }
+
+  @Override
+  public void format(Reader source, String version, Map<String, Object> rules, Writer target) {
     LanguageVersion languageVersion = parseVersion(version);
     RuleConfig config = RuleConfig.of(rules);
-    StringWriter target = new StringWriter();
+    TrackedReader reader = new TrackedReader(source);
     try {
-      services.formatting().format(new StringReader(content), languageVersion, config, target);
-      return target.toString();
+      services.formatting().format(reader, languageVersion, config, target);
     } catch (PrintScriptException e) {
-      throw new InvalidSnippetException(toViolation(e));
+      reader.rethrowReadFailure();
+      throw new InvalidSnippetException(PrintScriptViolations.of(e));
     } catch (IllegalArgumentException e) {
       throw new InvalidRulesException("Invalid formatting rules: " + e.getMessage());
     }
@@ -160,34 +170,6 @@ public class PrintScriptEngine implements LanguageEngine {
     } catch (IllegalArgumentException e) {
       throw new UnsupportedVersionException(e.getMessage());
     }
-  }
-
-  private static Violation toViolation(org.printscript.analyzer.violation.Violation violation) {
-    Position position = violation.position();
-    return new Violation(violation.rule(), violation.message(), line(position), column(position));
-  }
-
-  private static Violation toViolation(PrintScriptException error) {
-    Position position = error.getPosition();
-    return new Violation(errorRule(error), error.getMessage(), line(position), column(position));
-  }
-
-  private static String errorRule(PrintScriptException error) {
-    if (error instanceof SemanticException) {
-      return SEMANTIC_ERROR;
-    }
-    if (error instanceof ExecutionException) {
-      return RUNTIME_ERROR;
-    }
-    return SYNTAX_ERROR;
-  }
-
-  private static int line(Position position) {
-    return position == null ? 0 : position.getStartLine();
-  }
-
-  private static int column(Position position) {
-    return position == null ? 0 : position.getStartColumn();
   }
 
   /**
@@ -273,7 +255,7 @@ public class PrintScriptEngine implements LanguageEngine {
         if (e.getCause() instanceof LimitReachedException limit) {
           return stopped(limit.violation);
         }
-        return new ExecutionResult(snapshot(), List.of(toViolation(e)));
+        return new ExecutionResult(snapshot(), List.of(PrintScriptViolations.of(e)));
       }
     }
 

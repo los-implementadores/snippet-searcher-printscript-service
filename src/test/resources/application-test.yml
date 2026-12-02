@@ -10,6 +10,9 @@ spring:
           issuer-uri: https://issuer.test/
           audiences: printscript-test
 
+asset-service:
+  url: http://asset-service.test
+
 cors:
   allowed-origins: http://ui.test
 

@@ -31,6 +31,7 @@ class SnippetSavedHandler implements MessageHandler<SnippetSaved> {
         payload.snippetId(),
         payload.ownerId(),
         payload.version(),
+        payload.contentKey(),
         payload.content(),
         payload.lintRevision());
   }

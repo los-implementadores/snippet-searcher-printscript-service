@@ -1,5 +1,7 @@
 package org.snippetsearcher.printscript.language;
 
+import java.io.Reader;
+import java.io.Writer;
 import java.util.List;
 import java.util.Map;
 
@@ -54,6 +56,15 @@ public interface LanguageEngine {
   List<Violation> lint(String content, String version, Map<String, Object> rules);
 
   /**
+   * {@link #lint(String, String, Map)} reading the snippet as it goes, without holding it whole in
+   * memory. The caller closes the reader.
+   *
+   * @throws java.io.UncheckedIOException if reading the source fails: that is not an error of the
+   *     snippet, so it is never returned as a violation
+   */
+  List<Violation> lint(Reader source, String version, Map<String, Object> rules);
+
+  /**
    * Formats the snippet with the given rules.
    *
    * @throws InvalidSnippetException if the snippet does not compile
@@ -61,6 +72,14 @@ public interface LanguageEngine {
    * @throws InvalidRulesException if a rule has a value it does not accept
    */
   String format(String content, String version, Map<String, Object> rules);
+
+  /**
+   * {@link #format(String, String, Map)} reading the snippet and writing the result as it goes. The
+   * caller closes both.
+   *
+   * @throws java.io.UncheckedIOException if reading the source or writing the target fails
+   */
+  void format(Reader source, String version, Map<String, Object> rules, Writer target);
 
   /**
    * Runs the snippet within the {@link ExecutionLimits}. Going past one of them is not an

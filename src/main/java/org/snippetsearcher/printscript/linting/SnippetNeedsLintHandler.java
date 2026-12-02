@@ -31,6 +31,7 @@ class SnippetNeedsLintHandler implements MessageHandler<SnippetNeedsLint> {
         payload.snippetId(),
         payload.ownerId(),
         payload.version(),
+        payload.contentKey(),
         payload.content(),
         payload.revision());
   }
