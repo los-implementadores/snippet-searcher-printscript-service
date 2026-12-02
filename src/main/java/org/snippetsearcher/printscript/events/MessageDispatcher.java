@@ -4,9 +4,9 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,9 +19,15 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Routes an inbound message to the handler of its type, at most once per message id. The id is
- * recorded in the same transaction as the handler's changes (and the events it publishes), so a
- * redelivered message (the producer or this service crashed before acknowledging it) is skipped.
+ * Routes an inbound message to the handlers of its type, at most once per message id. A type can
+ * have several handlers (lint and format both react to {@code snippet-saved}): they all run in the
+ * same transaction, and the id is recorded once, with their changes (and the events they publish).
+ * A redelivered message (the producer or this service crashed before acknowledging it) is skipped.
+ *
+ * <p>If one handler fails, the transaction rolls back and the whole message is retried, so the
+ * handlers that had already run do it again: their results carry the revision they answer, so a
+ * repeated one is harmless. Each handler reads and validates its own payload; one that does not
+ * validate for any of them sends the message to the dead letter stream.
  *
  * <p>The inbound stream belongs to the snippets service and carries every language, so messages of
  * a type nobody here handles, or of another language, are ignored: they are acknowledged and never
@@ -33,7 +39,7 @@ public class MessageDispatcher {
   private static final Logger LOGGER = LoggerFactory.getLogger(MessageDispatcher.class);
   private static final String LANGUAGE = "language";
 
-  private final Map<String, MessageHandler<?>> handlers;
+  private final Map<String, List<MessageHandler<?>>> handlers;
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
   private final Validator validator;
@@ -45,11 +51,13 @@ public class MessageDispatcher {
       ObjectMapper json,
       Validator validator,
       EventProperties properties) {
-    // Two handlers for the same type fail here, at startup.
     this.handlers =
         handlers
             .orderedStream()
-            .collect(Collectors.toUnmodifiableMap(MessageHandler::type, Function.identity()));
+            .collect(
+                Collectors.collectingAndThen(
+                    Collectors.groupingBy(MessageHandler::type, Collectors.toUnmodifiableList()),
+                    Map::copyOf));
     this.jdbc = jdbc;
     this.json = json;
     this.validator = validator;
@@ -57,14 +65,15 @@ public class MessageDispatcher {
   }
 
   /**
-   * Handles the message, or ignores it if no handler knows its type or it is of another language.
+   * Handles the message with every handler of its type, or ignores it if no handler knows its type
+   * or it is of another language.
    *
-   * @throws UnprocessableMessageException if the payload is invalid
+   * @throws UnprocessableMessageException if the payload is invalid for one of the handlers
    */
   @Transactional
   public void dispatch(EventMessage message) {
-    MessageHandler<?> handler = handlers.get(message.type());
-    if (handler == null) {
+    List<MessageHandler<?>> typeHandlers = handlers.getOrDefault(message.type(), List.of());
+    if (typeHandlers.isEmpty()) {
       LOGGER.debug("Ignoring {} {}: no handler", message.type(), message.id());
       return;
     }
@@ -79,7 +88,11 @@ public class MessageDispatcher {
       return;
     }
     LOGGER.info("Handling {} {}", message.type(), message.id());
-    handle(handler, message, payload);
+    // Every payload is read and validated before any handler runs: an invalid one goes to the dead
+    // letter stream without the others having called anything outside the transaction.
+    List<Runnable> handling =
+        typeHandlers.stream().map(handler -> prepare(handler, message, payload)).toList();
+    handling.forEach(Runnable::run);
     jdbc.update(
         "INSERT INTO processed_message (message_id, processed_at) VALUES (?, ?)",
         message.id(),
@@ -121,8 +134,9 @@ public class MessageDispatcher {
     }
   }
 
-  private <T> void handle(MessageHandler<T> handler, EventMessage message, JsonNode payload) {
-    handler.handle(read(message, payload, handler.payloadType()));
+  private <T> Runnable prepare(MessageHandler<T> handler, EventMessage message, JsonNode payload) {
+    T value = read(message, payload, handler.payloadType());
+    return () -> handler.handle(value);
   }
 
   private <T> T read(EventMessage message, JsonNode node, Class<T> payloadType) {

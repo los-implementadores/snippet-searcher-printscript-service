@@ -3,18 +3,13 @@ package org.snippetsearcher.printscript.linting;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
-import com.sun.net.httpserver.HttpServer;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
+import org.snippetsearcher.printscript.FakeAssetService;
 import org.snippetsearcher.printscript.language.LanguageEngine;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -36,8 +31,7 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Linting end to end against a real Redis and the real PrintScript engine: a message is written to
  * snippets.out as the snippets service would, and its lint-finished is read from printscript.out.
- * The asset service is a local HTTP server that answers what each test puts in {@link #BLOBS}.
- * Skipped without Docker.
+ * The asset service is a local HTTP server ({@link FakeAssetService}). Skipped without Docker.
  */
 @SpringBootTest(
     properties = {
@@ -58,10 +52,7 @@ class LintStreamsTest {
   private static final String DEAD = "printscript.dead";
   private static final String CONTAINER = "snippets";
 
-  /** What the asset service answers for each key: a body, or a status without one. */
-  private static final Map<String, Object> BLOBS = new ConcurrentHashMap<>();
-
-  private static final HttpServer ASSET_SERVICE = startAssetService();
+  private static final FakeAssetService ASSET_SERVICE = FakeAssetService.start(CONTAINER);
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
   @Autowired private StringRedisTemplate redis;
@@ -72,32 +63,7 @@ class LintStreamsTest {
   static void redis(DynamicPropertyRegistry registry) {
     registry.add("spring.data.redis.host", Redis.CONTAINER::getHost);
     registry.add("spring.data.redis.port", () -> Redis.CONTAINER.getMappedPort(6379));
-    registry.add(
-        "asset-service.url", () -> "http://localhost:" + ASSET_SERVICE.getAddress().getPort());
-  }
-
-  private static HttpServer startAssetService() {
-    try {
-      HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-      server.createContext(
-          "/v1/asset/" + CONTAINER + "/",
-          exchange -> {
-            String path = exchange.getRequestURI().getPath();
-            Object blob = BLOBS.get(path.substring(path.lastIndexOf('/') + 1));
-            if (blob instanceof String code) {
-              byte[] body = code.getBytes(StandardCharsets.UTF_8);
-              exchange.sendResponseHeaders(200, body.length);
-              exchange.getResponseBody().write(body);
-            } else {
-              exchange.sendResponseHeaders(blob == null ? 404 : (Integer) blob, -1);
-            }
-            exchange.close();
-          });
-      server.start();
-      return server;
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
+    registry.add("asset-service.url", ASSET_SERVICE::url);
   }
 
   /**
@@ -178,7 +144,7 @@ class LintStreamsTest {
   @Test
   void theCodeIsReadFromTheAssetServiceByItsKey() {
     String snippetId = UUID.randomUUID().toString();
-    BLOBS.put(snippetId, "let x: number = ;\n");
+    ASSET_SERVICE.store(snippetId, "let x: number = ;\n");
 
     send("snippet-needs-lint", needsLint(snippetId, 6), null);
 
@@ -202,7 +168,7 @@ class LintStreamsTest {
   @Test
   void anAssetServiceThatFailsIsRetriedAndThenDeadLettered() {
     String snippetId = UUID.randomUUID().toString();
-    BLOBS.put(snippetId, 503);
+    ASSET_SERVICE.fail(snippetId, 503);
 
     String id = send("snippet-needs-lint", needsLint(snippetId, 1), null);
 

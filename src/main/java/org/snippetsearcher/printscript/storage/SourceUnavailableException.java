@@ -1,8 +1,8 @@
 package org.snippetsearcher.printscript.storage;
 
 /**
- * The storage did not answer, took too long or failed (5xx). It is not the message's fault, so it
- * is retried.
+ * The storage did not answer, took too long or failed (5xx), reading or writing. It is not the
+ * message's fault, so it is retried.
  */
 public class SourceUnavailableException extends RuntimeException {
 
