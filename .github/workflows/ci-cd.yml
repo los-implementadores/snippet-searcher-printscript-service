@@ -33,11 +33,16 @@ jobs:
           java-version: "21"
 
       - name: Setup Gradle
-        # Caches dependencies and validates the Gradle wrapper checksum.
+        # Caches dependencies and validates the Gradle wrapper checksum. By default only the default
+        # branch (main) writes the cache; dev writes it too, so its pushes and the PRs into it (which
+        # can restore their base branch's cache) don't download everything from Maven Central again.
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' }}
 
       - name: Build (compile + spotless + checkstyle + pmd + test + coverage)
-        run: ./gradlew build --no-daemon --stacktrace
+        # copyNewRelic is not part of build: it puts the agent in build/newrelic for the image.
+        run: ./gradlew build copyNewRelic --no-daemon --stacktrace
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -62,6 +67,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Upload app
+        # The jar and agent that just passed the checks. Publish image puts them in the image as they
+        # are, so the image comes from this commit and Gradle doesn't run again inside Docker.
+        if: github.event_name == 'push' && !github.event.repository.is_template
+        uses: actions/upload-artifact@v4
+        with:
+          name: app
+          # Uploaded relative to build/: libs/app.jar and newrelic/.
+          path: |
+            build/libs/app.jar
+            build/newrelic
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     name: Publish image
     needs: verify
@@ -75,6 +94,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Download app
+        uses: actions/download-artifact@v4
+        with:
+          name: app
+          path: app-build
 
       - name: Image tags for the branch
         id: image
@@ -105,9 +130,9 @@ jobs:
           # The VMs are amd64. Add linux/arm64 to run the images on Apple Silicon (slower build).
           platforms: linux/amd64
           tags: ${{ steps.image.outputs.tags }}
+          # Replaces the Dockerfile's app stage with the jar and agent from Build & Test, so the
+          # build stage (Gradle) doesn't run. It needs no PrintScript credentials: without them, a
+          # build that tried to compile would fail instead of compiling again.
+          build-contexts: app=app-build
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          # GitHub Packages credentials for PrintScript: build secrets, never build args.
-          secrets: |
-            gpr_user=${{ github.actor }}
-            gpr_key=${{ secrets.GITHUB_TOKEN }}
