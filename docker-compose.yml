@@ -1,30 +1,71 @@
-# Local development: this service and its database. The whole platform (proxy, UI, the other
-# services, Redis) is started from snippet-searcher-infra.
+# Local development: this service, its database, Redis and the course's asset service (with Azurite,
+# its blob storage). The whole platform (proxy, UI, the other
+# services) is started from snippet-searcher-infra.
 services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: template
-      POSTGRES_USER: template
-      POSTGRES_PASSWORD: template
+      POSTGRES_DB: printscript
+      POSTGRES_USER: printscript
+      POSTGRES_PASSWORD: printscript
     ports:
       - "${DB_PORT:-5432}:5432"
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U template"]
+      test: ["CMD-SHELL", "pg_isready -U printscript"]
       interval: 5s
       retries: 10
 
-  template:
-    build: .
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    # Append-only file: the streams (and pending messages) survive a restart
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  # Where the snippets service keeps each snippet's code; events carry the key (claim check).
+  asset-service:
+    image: ghcr.io/austral-ingsis/snippet-asset-service:latest
+    depends_on:
+      - azurite
+    environment:
+      AZURE_HOST: http://azurite
+      NEW_RELIC_AGENT_ENABLED: "false"
+    ports:
+      - "${ASSET_SERVICE_PORT:-8081}:8080"
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    volumes:
+      - azurite-data:/data
+
+  printscript:
+    build:
+      context: .
+      # GitHub Packages credentials for PrintScript, as build secrets (see README).
+      secrets:
+        - gpr_user
+        - gpr_key
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      asset-service:
+        condition: service_started
     environment:
-      DB_URL: jdbc:postgresql://db:5432/template
-      DB_USER: template
-      DB_PASSWORD: template
+      DB_URL: jdbc:postgresql://db:5432/printscript
+      DB_USER: printscript
+      DB_PASSWORD: printscript
+      REDIS_HOST: redis
+      ASSET_SERVICE_URL: http://asset-service:8080
       AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:?set AUTH_ISSUER_URI in .env}
       AUTH_AUDIENCE: ${AUTH_AUDIENCE:?set AUTH_AUDIENCE in .env}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
@@ -35,3 +76,11 @@ services:
 
 volumes:
   db-data:
+  redis-data:
+  azurite-data:
+
+secrets:
+  gpr_user:
+    environment: GPR_USER
+  gpr_key:
+    environment: GPR_KEY

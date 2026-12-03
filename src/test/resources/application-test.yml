@@ -1,6 +1,6 @@
 spring:
   datasource:
-    url: jdbc:h2:mem:template;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    url: jdbc:h2:mem:printscript;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
     username: sa
     password: ""
   security:
@@ -8,7 +8,26 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: https://issuer.test/
-          audiences: template-test
+          audiences: printscript-test
+
+asset-service:
+  url: http://asset-service.test
 
 cors:
   allowed-origins: http://ui.test
+
+# Tests call the dispatcher directly and read the outbox; events/RedisStreamsTest turns this on.
+events:
+  enabled: false
+
+# Redis is only up in events/RedisStreamsTest: elsewhere its health check would turn
+# /actuator/health DOWN.
+management:
+  health:
+    redis:
+      enabled: false
+
+# Announcing the engine version at startup (feature/parserrelease) needs a real engine: many tests
+# mock LanguageEngine. ParserReleaseTest turns it on.
+parser-release:
+  enabled: false
