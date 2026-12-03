@@ -33,6 +33,19 @@ Creado desde [snippet-searcher-service-template](https://github.com/los-implemen
 
 ## Arquitectura
 
+Las decisiones de arquitectura, con su porqué y lo que se descartó, están en
+[`docs/adr/`](docs/adr/README.md):
+
+- [ADR 001](docs/adr/001-printscript-detras-de-un-puerto.md): PrintScript detrás de un puerto.
+- [ADR 002](docs/adr/002-sincrono-y-asincrono.md): qué es síncrono y qué es asíncrono.
+- [ADR 003](docs/adr/003-coreografia-sin-mediador.md): coreografía por Redis Streams, sin mediador
+  y sin la librería de la cátedra.
+- [ADR 004](docs/adr/004-contrato-de-los-eventos.md): contrato de los eventos.
+- [ADR 005](docs/adr/005-reglas-en-este-servicio.md): las reglas de cada usuario viven acá.
+- [C4](docs/adr/c4.md): contexto, contenedores y componentes.
+- [Caso de uso: lint asincrónico](docs/adr/caso-de-uso-lint.md), de punta a punta, con links al
+  código.
+
 El servicio es un monolito modular partido por dominio. Los módulos bajo
 `org.snippetsearcher.printscript` están agrupados, así el árbol muestra a qué grupo pertenece cada
 uno:
