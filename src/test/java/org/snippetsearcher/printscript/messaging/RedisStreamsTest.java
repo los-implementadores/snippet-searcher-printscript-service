@@ -18,6 +18,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.StreamRecords;
@@ -198,6 +199,59 @@ class RedisStreamsTest {
                     .isZero());
   }
 
+  /**
+   * The trace of the producer goes through: the handler runs joined to the headers of the inbound
+   * entry, and the event it publishes carries the headers of that same trace (issue #29). The test
+   * double below plays the agent.
+   */
+  @Test
+  void carriesTheTraceFromTheInboundEntryToTheEventItCauses() {
+    String snippetId = UUID.randomUUID().toString();
+    String traceparent =
+        "00-" + UUID.randomUUID().toString().replace("-", "") + "-b7ad6b7169203331-01";
+    Map<String, String> fields =
+        new HashMap<>(
+            Map.of(
+                "id",
+                UUID.randomUUID().toString(),
+                "type",
+                TestHandlers.ECHO,
+                "payload",
+                echo(snippetId, "printscript"),
+                "traceHeaders",
+                "{\"traceparent\":\"" + traceparent + "\"}"));
+    redis.opsForStream().add(StreamRecords.newRecord().in(IN).ofMap(fields));
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(entries(OUT))
+                    .anySatisfy(
+                        entry -> {
+                          assertThat(entry.get("payload")).contains(snippetId);
+                          assertThat(entry.get("traceHeaders")).contains(traceparent);
+                        }));
+  }
+
+  @Test
+  void publishesWithoutTraceHeadersWhenTheInboundEntryHasNone() {
+    String snippetId = UUID.randomUUID().toString();
+
+    send(TestHandlers.ECHO, echo(snippetId, "printscript"));
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(entries(OUT))
+                    .anySatisfy(
+                        entry -> {
+                          assertThat(entry.get("payload")).contains(snippetId);
+                          assertThat(entry).doesNotContainKey("traceHeaders");
+                        }));
+  }
+
   private void awaitAcknowledgedWithoutDeadLetter(String messageId) {
     String entryId = lastEntryId();
     await()
@@ -285,6 +339,32 @@ class RedisStreamsTest {
             CORRELATION_IDS.add(MDC.get("correlationId"));
             events.publish(ECHOED, Map.of("snippetId", payload.snippetId()));
           });
+    }
+
+    /**
+     * Plays the agent: the trace a message is handled in is the one of its headers, and an event
+     * published meanwhile goes out with them.
+     */
+    @Bean
+    @Primary
+    TracePropagation threadTracePropagation() {
+      ThreadLocal<Map<String, String>> current = ThreadLocal.withInitial(Map::of);
+      return new TracePropagation() {
+        @Override
+        public Map<String, String> currentHeaders() {
+          return current.get();
+        }
+
+        @Override
+        public void continueTrace(String name, Map<String, String> headers, Runnable work) {
+          current.set(headers);
+          try {
+            work.run();
+          } finally {
+            current.remove();
+          }
+        }
+      };
     }
 
     @Bean

@@ -75,7 +75,8 @@ public class OutboxRelay {
 
   private List<Pending> nextBatch() {
     return jdbc.query(
-        "SELECT position, message_id, type, correlation_id, payload FROM outbox_message"
+        "SELECT position, message_id, type, correlation_id, payload, trace_headers"
+            + " FROM outbox_message"
             + " ORDER BY position LIMIT ?",
         (row, index) ->
             new Pending(
@@ -84,7 +85,8 @@ public class OutboxRelay {
                     row.getString("message_id"),
                     row.getString("type"),
                     row.getString("correlation_id"),
-                    row.getString("payload"))),
+                    row.getString("payload"),
+                    row.getString("trace_headers"))),
         properties.batchSize());
   }
 

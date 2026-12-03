@@ -60,7 +60,7 @@ org.snippetsearcher.printscript
 ├── messaging/               Redis Streams: consumer, dispatcher, MessageHandler y outbox
 └── infrastructure/          enganchada por configuración
     ├── auth/                resource server y CORS
-    ├── observability/       correlation id, usuario en el MDC y log por request
+    ├── observability/       correlation id, usuario en el MDC, log por request y trace de New Relic por los streams
     ├── http/                RestClient hacia otros servicios
     └── assets/              adapter de SourceStore al asset service de la cátedra
 ```
@@ -247,7 +247,9 @@ sus payloads, está en el
 | `printscript.out` | Lo publica | `lint-finished`, `format-finished`, `lint-rules-changed`, `format-rules-changed`, `parser-released` |
 | `printscript.dead` | Lo publica | Los mensajes de `snippets.out` que no se pudieron procesar |
 
-Cada entrada tiene los campos `id`, `type`, `correlationId` y `payload` (JSON).
+Cada entrada tiene los campos `id`, `type`, `correlationId` y `payload` (JSON), y uno opcional,
+`traceHeaders`: los headers de distributed tracing de quien la publicó, como un objeto JSON (ver
+[Trace distribuido](#trace-distribuido)).
 
 **Al leer** (`InboundStreamConsumer` → `MessageDispatcher` → los `MessageHandler` del tipo):
 
@@ -275,6 +277,32 @@ los eventos que se publican mientras tanto lo copian. Así, buscando `correlatio
 aparecen el request HTTP que originó el evento en snippets, el handler que lo procesó acá (con sus
 reintentos o el dead letter) y lo que snippets hizo con el resultado. Un evento que llega sin
 `correlationId` usa su `id`.
+
+### Trace distribuido
+
+El `correlationId` une los logs, pero New Relic necesita otra cosa para unir las transacciones: los
+headers de distributed tracing (`traceparent`, `tracestate` y `newrelic`). Por HTTP el agente los
+pone y los lee solo. Por Redis no, así que viajan en el campo `traceHeaders` de cada entrada
+(issue #29). Con eso, guardar un snippet aparece como **un solo trace**: el request en snippets, el
+lint en printscript y el `lint-finished` que consume snippets.
+
+- **Al publicar** (`OutboxEventPublisher`): los headers se toman con
+  `insertDistributedTraceHeaders` en el momento de guardar el evento en el outbox, dentro de la
+  transacción que lo causa (el handler o el request HTTP), y quedan en
+  `outbox_message.trace_headers`. No se toman en el relay: corre después, en otro hilo, fuera de
+  esa transacción. `OutboxRelay` los escribe como `traceHeaders`.
+- **Al leer** (`InboundStreamConsumer`): cada mensaje es una transacción propia de New Relic
+  (`@Trace(dispatcher = true)`), llamada `Message/<type>`, que acepta los headers con
+  `acceptDistributedTraceHeaders(TransportType.Other, ...)` antes de despachar.
+- **Opcional.** Una entrada sin `traceHeaders` (un productor sin agente o anterior a esto), o con un
+  valor que no es un objeto JSON, se procesa igual que antes y arranca un trace nuevo. Sin agente
+  (tests, local) la API de New Relic no hace nada y el campo no se escribe.
+- **Dónde está.** `messaging/` solo conoce el puerto `TracePropagation`. La implementación con la
+  API del agente (`com.newrelic.agent.java:newrelic-api`, misma versión que el agente) es
+  `infrastructure/observability/NewRelicTracePropagation`.
+- **Hace falta del otro lado.** El trace queda completo solo si snippets hace lo mismo: escribir
+  `traceHeaders` al publicar en `snippets.out` y aceptarlos al consumir `printscript.out`. Si no, se
+  corta en ese salto (cada lado sigue viéndose, separado).
 
 ### El código va por referencia (claim check)
 

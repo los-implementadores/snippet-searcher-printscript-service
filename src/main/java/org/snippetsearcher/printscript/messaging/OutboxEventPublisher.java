@@ -21,22 +21,31 @@ public class OutboxEventPublisher implements EventPublisher {
 
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
+  private final TracePropagation tracing;
 
-  public OutboxEventPublisher(JdbcTemplate jdbc, ObjectMapper json) {
+  public OutboxEventPublisher(JdbcTemplate jdbc, ObjectMapper json, TracePropagation tracing) {
     this.jdbc = jdbc;
     this.json = json;
+    this.tracing = tracing;
   }
 
+  /**
+   * The trace headers are taken here, inside the transaction that causes the event (the handler of
+   * an inbound message, or an HTTP request): the relay publishes later from its own thread, where
+   * that transaction no longer exists.
+   */
   @Override
   @Transactional(propagation = Propagation.MANDATORY)
   public void publish(String type, Object payload) {
     jdbc.update(
-        "INSERT INTO outbox_message (message_id, type, correlation_id, payload, created_at)"
-            + " VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO outbox_message"
+            + " (message_id, type, correlation_id, payload, trace_headers, created_at)"
+            + " VALUES (?, ?, ?, ?, ?, ?)",
         UUID.randomUUID().toString(),
         type,
         CorrelationIds.currentOrNew(),
         toJson(payload),
+        TraceHeaders.toJson(json, tracing.currentHeaders()),
         OffsetDateTime.now(ZoneOffset.UTC));
   }
 
