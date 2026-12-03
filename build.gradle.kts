@@ -38,6 +38,8 @@ val printScriptVersion = "2.0.0"
 // version would never be announced again.
 check(!printScriptVersion.endsWith("-SNAPSHOT")) { "PrintScript has to be a release: $printScriptVersion" }
 
+val newRelicVersion = "9.5.0"
+
 // New Relic agent: resolved by Gradle but kept off the classpath. The Dockerfile attaches it with
 // -javaagent (see copyNewRelic).
 val newRelic: Configuration by configurations.creating {
@@ -60,6 +62,9 @@ dependencies {
     implementation("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
 
+    // Distributed tracing across Redis Streams (issue #29). Without the agent every call is a no-op.
+    implementation("com.newrelic.agent.java:newrelic-api:$newRelicVersion")
+
     implementation("org.printscript:runner:$printScriptVersion")
     // Position and PrintScriptException live here; runner only exposes the module at runtime.
     implementation("org.printscript:source:$printScriptVersion")
@@ -76,7 +81,7 @@ dependencies {
     testRuntimeOnly("com.h2database:h2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
-    newRelic("com.newrelic.agent.java:newrelic-agent:9.5.0")
+    newRelic("com.newrelic.agent.java:newrelic-agent:$newRelicVersion")
 }
 
 checkstyle {
