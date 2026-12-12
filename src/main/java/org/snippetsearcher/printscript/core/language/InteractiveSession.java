@@ -21,6 +21,11 @@ import java.util.concurrent.TimeUnit;
  * it waits for its user, who has {@link ExecutionLimits#inputTimeout()} for each input. {@link
  * ExecutionLimits#maxOutputs()} is the same as in a run with the inputs given up front.
  *
+ * <p>Two locks: {@code this} guards the state and is held only briefly, and {@code emitting} is
+ * held while the listener is called, so its calls come one at a time and in order (nothing after
+ * {@code onFinished}). {@link #supervise()} only needs {@code this}, so a slow listener (a client
+ * that reads slowly) does not hold it up. Always {@code emitting} first, then {@code this}.
+ *
  * <p>Whatever stops the run (a limit, {@link #cancel()}) finishes it at once, without waiting for
  * the snippet's thread: that thread is interrupted and abandoned, and its next {@code println} or
  * {@code readInput} ends it, as in {@link PrintScriptEngine#run}.
@@ -35,6 +40,7 @@ final class InteractiveSession implements InteractiveRun {
 
   private final ExecutionLimits limits;
   private final ExecutionListener listener;
+  private final Object emitting = new Object();
   private final BlockingQueue<Object> inputs = new LinkedBlockingQueue<>();
   private final List<String> outputs = new ArrayList<>();
   private final CountDownLatch done = new CountDownLatch(1);
@@ -82,12 +88,18 @@ final class InteractiveSession implements InteractiveRun {
 
   /** {@code println}: past {@link ExecutionLimits#maxOutputs()} the run stops. */
   void print(String line) {
-    synchronized (this) {
-      if (finished) {
-        throw new Stopped();
+    synchronized (emitting) {
+      boolean fits;
+      synchronized (this) {
+        if (finished) {
+          throw new Stopped();
+        }
+        fits = outputs.size() < limits.maxOutputs();
+        if (fits) {
+          outputs.add(line);
+        }
       }
-      if (outputs.size() < limits.maxOutputs()) {
-        outputs.add(line);
+      if (fits) {
         listener.onOutput(line);
         return;
       }
@@ -100,12 +112,14 @@ final class InteractiveSession implements InteractiveRun {
 
   /** {@code readInput}: blocks until {@link #input} or {@link ExecutionLimits#inputTimeout()}. */
   String readInput(String prompt) {
-    synchronized (this) {
-      if (finished) {
-        throw new Stopped();
+    synchronized (emitting) {
+      synchronized (this) {
+        if (finished) {
+          throw new Stopped();
+        }
+        waiting = true;
+        waitingSince = System.nanoTime();
       }
-      waiting = true;
-      waitingSince = System.nanoTime();
       listener.onInputRequested(prompt);
     }
     Object value;
@@ -180,14 +194,20 @@ final class InteractiveSession implements InteractiveRun {
   }
 
   /** Tells the listener, once. Returns whether this call was the one that finished the run. */
-  private synchronized boolean finish(List<Violation> errors) {
-    if (finished) {
-      return false;
+  private boolean finish(List<Violation> errors) {
+    synchronized (emitting) {
+      ExecutionResult result;
+      synchronized (this) {
+        if (finished) {
+          return false;
+        }
+        finished = true;
+        result = new ExecutionResult(outputs, errors);
+      }
+      done.countDown();
+      listener.onFinished(result);
+      return true;
     }
-    finished = true;
-    done.countDown();
-    listener.onFinished(new ExecutionResult(outputs, errors));
-    return true;
   }
 
   private synchronized boolean isFinished() {

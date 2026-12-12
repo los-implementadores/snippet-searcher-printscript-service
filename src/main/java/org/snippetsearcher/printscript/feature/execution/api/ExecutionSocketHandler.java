@@ -57,6 +57,12 @@ public class ExecutionSocketHandler extends TextWebSocketHandler {
   @Override
   protected void handleTextMessage(WebSocketSession session, TextMessage message)
       throws IOException {
+    try (SocketLogContext.Scope ignored = SocketLogContext.open(session)) {
+      handle(session, message);
+    }
+  }
+
+  private void handle(WebSocketSession session, TextMessage message) throws IOException {
     ExecutionMessages.Inbound inbound;
     try {
       inbound = json.readValue(message.getPayload(), ExecutionMessages.Inbound.class);
@@ -89,10 +95,14 @@ public class ExecutionSocketHandler extends TextWebSocketHandler {
     }
     WebSocketSession sender =
         new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, BUFFER_SIZE_LIMIT);
+    Listener listener = new Listener(sender);
     try {
-      runs.put(
-          session.getId(),
-          engine.start(start.content(), start.version(), start.env(), new Listener(sender)));
+      InteractiveRun run = engine.start(start.content(), start.version(), start.env(), listener);
+      runs.put(session.getId(), run);
+      // A run that finished before the put (a syntax error, say) already left: do not keep it
+      if (listener.finished) {
+        runs.remove(session.getId(), run);
+      }
       LOG.info("interactive run started, version={}", start.version());
     } catch (UnsupportedVersionException e) {
       reject(session, e.getMessage());
@@ -108,6 +118,7 @@ public class ExecutionSocketHandler extends TextWebSocketHandler {
   private final class Listener implements ExecutionListener {
 
     private final WebSocketSession session;
+    private volatile boolean finished;
 
     Listener(WebSocketSession session) {
       this.session = session;
@@ -125,15 +136,18 @@ public class ExecutionSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void onFinished(ExecutionResult result) {
+      finished = true;
       runs.remove(session.getId());
-      ExecutionMessages.Finished finished =
+      ExecutionMessages.Finished message =
           ExecutionMessages.Finished.of(result.succeeded() ? null : result.errors().getFirst());
-      LOG.info(
-          "interactive run finished, result={}, outputs={}{}",
-          finished.result(),
-          result.outputs().size(),
-          result.succeeded() ? "" : ", error=" + finished.error().rule());
-      send(finished);
+      try (SocketLogContext.Scope ignored = SocketLogContext.open(session)) {
+        LOG.info(
+            "interactive run finished, result={}, outputs={}{}",
+            message.result(),
+            result.outputs().size(),
+            result.succeeded() ? "" : ", error=" + message.error().rule());
+      }
+      send(message);
       try {
         session.close(CloseStatus.NORMAL);
       } catch (IOException e) {

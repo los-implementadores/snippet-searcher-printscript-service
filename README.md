@@ -198,6 +198,8 @@ servidor -> {"type": "finished", "result": "success"}
   usuario, que tiene `EXECUTION_INPUT_TIMEOUT` (2 min) para cada input. Al pasarlo termina con
   `input-timeout`.
 - **Si el cliente cierra el socket, la corrida se corta**: el snippet no queda esperando un input.
+- **Logs:** las líneas de la corrida llevan el correlation id y el usuario del handshake
+  (`X-Correlation-Id` si viene, como en cualquier request), aunque corran en otros hilos.
 - **Un mensaje fuera de protocolo** (JSON roto, `input` antes de `start`, un segundo `start`, una
   versión que no existe, `start` sin `content` o `version`) cierra el socket con 1007 y el motivo.
 - **401** en el handshake sin token.
