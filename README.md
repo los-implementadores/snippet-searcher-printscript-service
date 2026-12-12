@@ -329,9 +329,9 @@ del bucket y de las claves: acá se usan las que llegan y no se arma ninguna. El
 - **Streaming.** El body se lee como `InputStream` y llega como `Reader` al lexer
   (`core.storage.SourceStore` → `LanguageEngine.lint(Reader, ...)`): el código nunca está entero en
   memoria.
-- **Transición.** Mientras snippets siga mandando `content`, un evento sin `contentKey` usa
-  `content`. Si vienen los dos, gana `contentKey`. Sin ninguno de los dos, el payload es inválido y va
-  directo a `printscript.dead`.
+- **Siempre por clave.** `contentKey` es obligatorio. Un evento sin `contentKey` es un payload
+  inválido y va directo a `printscript.dead`, traiga o no `content`. Si todavía llega un campo
+  `content`, se ignora (como cualquier campo desconocido) y el código se lee igual del asset service.
 - **404** (el snippet se borró después del evento): se loguea, se confirma y se saltea, sin dead
   letter ni reintentos. No hay nada que lintear ni a quién avisar.
 - **Error de red, timeout o 5xx** (leyendo o escribiendo): el handler falla y el mensaje se reintenta; después de
@@ -347,10 +347,10 @@ reglas de lint del `ownerId` (`RulesService.lintConfig`) y devuelve el revision 
 
 | Recibe | Revision que devuelve | Publica |
 |---|---|---|
-| `snippet-saved {snippetId, ownerId, language, version, contentKey, content, lintRevision, formatRevision}` | `lintRevision` | `lint-finished {snippetId, revision, violations: [{rule, message, line, column}]}` |
-| `snippet-needs-lint {snippetId, ownerId, language, version, contentKey, content, revision}` | `revision` | ídem |
+| `snippet-saved {snippetId, ownerId, language, version, contentKey, formattedKey, lintRevision, formatRevision}` | `lintRevision` | `lint-finished {snippetId, revision, violations: [{rule, message, line, column}]}` |
+| `snippet-needs-lint {snippetId, ownerId, language, version, contentKey, revision}` | `revision` | ídem |
 
-`contentKey` es `{container, key}`; hace falta `contentKey` o `content` (ver arriba). Por ejemplo:
+`contentKey` es `{container, key}` y es obligatorio (ver arriba). Por ejemplo:
 
 ```json
 {
@@ -397,8 +397,9 @@ asset service en `formattedKey` y devuelve el revision que recibió:
 - **Si falla la escritura** (red, timeout, 5xx): reintento y, después de `EVENTS_MAX_DELIVERIES`,
   `printscript.dead`. Como lint y format comparten la transacción, se reintentan los dos.
 - **404 del original**, versión desconocida o reglas inválidas: igual que en lint.
-- **Transición.** Un evento sin `formattedKey` (snippets todavía manda `content`) se responde como
-  antes, con el formateado en el evento: `format-finished {snippetId, revision, content}`.
+- **Claves obligatorias.** Sin `contentKey` o sin `formattedKey`, el payload es inválido y va directo
+  a `printscript.dead`. Como lint y format leen el mismo `snippet-saved`, un `snippet-saved` sin
+  `formattedKey` tampoco se lintea. El formateado nunca viaja en el evento.
 
 ### Reglas cambiadas
 
@@ -467,7 +468,7 @@ class SnippetSavedHandler implements MessageHandler<SnippetSaved> {
   }
 }
 
-record SnippetSaved(@NotNull UUID snippetId, @NotBlank String language, @NotBlank String content, ...) {}
+record SnippetSaved(@NotNull UUID snippetId, @NotBlank String language, @Valid @NotNull ContentKey contentKey, ...) {}
 ```
 
 - El payload es un record con anotaciones de Bean Validation: lo que no cumple va al dead letter.

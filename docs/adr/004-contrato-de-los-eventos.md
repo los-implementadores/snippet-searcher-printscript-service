@@ -56,9 +56,11 @@ El nombre deja claro que piden algo, y no hacen falta más órdenes que estas do
   saca el viejo.
 - Un payload que no pasa la validación va a `printscript.dead`, sin reintentos.
 
-**Transición (#32).** `content` convive con `contentKey` hasta que snippets deje de mandarlo. Si
-vienen los dos, gana `contentKey`; sin ninguno, el payload es inválido. Un evento sin `formattedKey`
-recibe el formateado en el `format-finished`, como antes.
+**Transición (#27, cerrada en #32).** `content` convivió con `contentKey` hasta que snippets mandó
+siempre las claves. Desde el #32, `contentKey` es obligatorio en `snippet-saved` y
+`snippet-needs-*`, y `formattedKey` en lo que se formatea: sin ellos, el payload es inválido. Un
+`content` que todavía llegue se ignora, como cualquier campo desconocido. `format-finished` sale
+siempre con `formattedKey`, nunca con el código.
 
 ## Consecuencias
 

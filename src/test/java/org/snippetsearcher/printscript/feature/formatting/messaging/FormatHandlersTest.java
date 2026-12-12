@@ -169,15 +169,15 @@ class FormatHandlersTest {
   }
 
   @Test
-  void withoutKeysTheFormattedCodeGoesInTheEvent() {
-    dispatch("snippet-needs-format", needsFormat(null, null, "println(1);", "1.1", 5L));
+  void aContentFieldThatStillArrivesIsIgnored() {
+    dispatch(
+        "snippet-needs-format", needsFormat(contentKey, formattedKey, "println(1);", "1.1", 5L));
 
+    assertThat(bucket).containsEntry(formattedKey, "LET X:NUMBER=1;");
     JsonNode result = formatFinished();
-    assertThat(result.get("revision").asLong()).isEqualTo(5);
-    assertThat(result.get("content").asString()).isEqualTo("PRINTLN(1);");
-    assertThat(result.has("formattedKey")).isFalse();
-    verify(sources, never()).open(any());
-    verify(sources, never()).write(any(), any());
+    assertThat(result.get("formattedKey").get("key").asString())
+        .isEqualTo(snippetId + ".formatted.3");
+    assertThat(result.has("content")).isFalse();
   }
 
   /** What is not a result: skipped, retried or sent to the dead letter stream. */
@@ -275,6 +275,40 @@ class FormatHandlersTest {
       assertThatThrownBy(() -> dispatch("snippet-needs-format", payload))
           .isInstanceOf(UnprocessableMessageException.class)
           .hasMessageContaining("revision");
+    }
+
+    @Test
+    void aSnippetNeedsFormatWithoutContentKeyIsUnprocessable() {
+      String payload = needsFormat(null, formattedKey, "println(1);", "1.1", 1L);
+
+      assertThatThrownBy(() -> dispatch("snippet-needs-format", payload))
+          .isInstanceOf(UnprocessableMessageException.class)
+          .hasMessageContaining("contentKey");
+      assertThat(outbox()).isEmpty();
+      verify(sources, never()).open(any());
+    }
+
+    @Test
+    void aSnippetNeedsFormatWithoutFormattedKeyIsUnprocessable() {
+      String payload = needsFormat(contentKey, null, null, "1.1", 1L);
+
+      assertThatThrownBy(() -> dispatch("snippet-needs-format", payload))
+          .isInstanceOf(UnprocessableMessageException.class)
+          .hasMessageContaining("formattedKey");
+      assertThat(outbox()).isEmpty();
+      verify(sources, never()).open(any());
+    }
+
+    @Test
+    void aSnippetSavedWithoutFormattedKeyIsUnprocessableForLintToo() {
+      Map<String, Object> saved = new HashMap<>(json.readValue(saved(4, 4), Map.class));
+      saved.remove("formattedKey");
+      String payload = json.writeValueAsString(saved);
+
+      assertThatThrownBy(() -> dispatch("snippet-saved", payload))
+          .isInstanceOf(UnprocessableMessageException.class)
+          .hasMessageContaining("formattedKey");
+      assertThat(outbox()).isEmpty();
     }
 
     @Test

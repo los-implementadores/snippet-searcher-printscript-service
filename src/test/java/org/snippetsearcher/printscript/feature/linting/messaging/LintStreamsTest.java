@@ -87,6 +87,7 @@ class LintStreamsTest {
   void aSavedSnippetIsLintedAndAnsweredWithItsLintRevision() {
     String snippetId = UUID.randomUUID().toString();
     String correlationId = "corr-" + UUID.randomUUID();
+    ASSET_SERVICE.store(snippetId, "let x: number = 5;\nprintln(x);\n");
 
     send(
         "snippet-saved",
@@ -99,8 +100,10 @@ class LintStreamsTest {
             "printscript",
             "version",
             "1.0",
-            "content",
-            "let x: number = 5;\nprintln(x);\n",
+            "contentKey",
+            Map.of("container", CONTAINER, "key", snippetId),
+            "formattedKey",
+            Map.of("container", CONTAINER, "key", snippetId + ".formatted.9"),
             "lintRevision",
             4,
             "formatRevision",
@@ -112,34 +115,6 @@ class LintStreamsTest {
     JsonNode payload = json.readTree(entry.get("payload"));
     assertThat(payload.get("revision").asLong()).isEqualTo(4);
     assertThat(payload.get("violations").isArray()).isTrue();
-  }
-
-  @Test
-  void aSnippetThatDoesNotParseIsAnsweredWithTheSyntaxError() {
-    String snippetId = UUID.randomUUID().toString();
-
-    send(
-        "snippet-needs-lint",
-        Map.of(
-            "snippetId",
-            snippetId,
-            "ownerId",
-            "auth0|" + UUID.randomUUID(),
-            "language",
-            "printscript",
-            "version",
-            "1.0",
-            "content",
-            "let x: number = ;\n",
-            "revision",
-            2),
-        null);
-
-    JsonNode payload = json.readTree(awaitLintFinished(snippetId).get("payload"));
-    assertThat(payload.get("revision").asLong()).isEqualTo(2);
-    assertThat(payload.get("violations")).hasSize(1);
-    assertThat(payload.get("violations").get(0).get("rule").asString())
-        .isEqualTo(LanguageEngine.SYNTAX_ERROR);
   }
 
   @Test
@@ -179,6 +154,25 @@ class LintStreamsTest {
             () ->
                 entries(DEAD).stream().anyMatch(entry -> id.equals(entry.get("id")))
                     && acknowledged(id));
+    assertThat(entries(OUT)).noneMatch(entry -> entry.get("payload").contains(snippetId));
+  }
+
+  @Test
+  void anEventWithoutContentKeyGoesStraightToTheDeadLetter() {
+    String snippetId = UUID.randomUUID().toString();
+    Map<String, Object> payload = new HashMap<>(needsLint(snippetId, 1));
+    payload.remove("contentKey");
+    payload.put("content", "println(1);");
+
+    String id = send("snippet-needs-lint", payload, null);
+
+    await()
+        .atMost(TIMEOUT)
+        .until(
+            () ->
+                entries(DEAD).stream().anyMatch(entry -> id.equals(entry.get("id")))
+                    && acknowledged(id));
+    assertThat(processed(id)).isFalse();
     assertThat(entries(OUT)).noneMatch(entry -> entry.get("payload").contains(snippetId));
   }
 
