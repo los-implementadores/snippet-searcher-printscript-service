@@ -1,6 +1,7 @@
 package org.snippetsearcher.printscript.feature.testing;
 
 import java.util.List;
+import java.util.Map;
 import org.snippetsearcher.printscript.core.language.ExecutionResult;
 import org.snippetsearcher.printscript.core.language.LanguageEngine;
 import org.snippetsearcher.printscript.core.language.Violation;
@@ -26,13 +27,33 @@ public class TestRunner {
   }
 
   public TestRunResponse run(TestRunRequest request) {
-    ExecutionResult result =
-        engine.run(request.content(), request.version(), request.inputs(), request.env());
+    return run(
+        request.content(),
+        request.version(),
+        request.inputs(),
+        request.expectedOutputs(),
+        request.env());
+  }
+
+  /**
+   * Runs one test of a snippet whose code is already in memory: the execution timeout must not
+   * count the time it took to download it.
+   *
+   * @throws org.snippetsearcher.printscript.core.language.UnsupportedVersionException if the
+   *     version is unknown
+   */
+  public TestRunResponse run(
+      String content,
+      String version,
+      List<String> inputs,
+      List<String> expectedOutputs,
+      Map<String, String> env) {
+    ExecutionResult result = engine.run(content, version, inputs, env);
     List<String> outputs = result.outputs();
     if (!result.succeeded()) {
       return TestRunResponse.fail(outputs, describe(result.errors().getFirst()));
     }
-    String mismatch = compare(request.expectedOutputs(), outputs);
+    String mismatch = compare(expectedOutputs, outputs);
     return mismatch == null
         ? TestRunResponse.success(outputs)
         : TestRunResponse.fail(outputs, mismatch);

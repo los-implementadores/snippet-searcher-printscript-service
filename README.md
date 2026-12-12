@@ -61,8 +61,9 @@ org.snippetsearcher.printscript
 │   │   └── messaging/       SnippetSaved, SnippetNeedsFormat, sus handlers y FormatFinished
 │   ├── linting/             SnippetLinter
 │   │   └── messaging/       SnippetSaved, SnippetNeedsLint, sus handlers y LintFinished
-│   ├── testing/             TestRunner
-│   │   └── api/             TestRunController, request y response
+│   ├── testing/             TestRunner y SnippetTests
+│   │   ├── api/             TestRunController, request y response
+│   │   └── messaging/       SnippetNeedsTests, su handler y TestsFinished
 │   └── parserrelease/       al arrancar, publica parser-released si cambió la versión de PrintScript
 ├── core/                    lo que usan las features
 │   ├── language/            el puerto LanguageEngine y su adapter de PrintScript
@@ -78,7 +79,8 @@ org.snippetsearcher.printscript
     └── assets/              adapter de SourceStore al asset service de la cátedra
 ```
 
-- Features (`feature/`): `validation`, `formatting` y `testing`, cada una con su endpoint,
+- Features (`feature/`): `validation`, `formatting` y `testing`, cada una con su endpoint (y
+  formatting y testing también por eventos, ver [Tests automáticos](#tests-automáticos)),
   `linting`, que lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)), y `parserrelease`,
   que corre al arrancar (ver [Parser nuevo](#parser-nuevo)). Dentro de cada
   feature, `api/` es lo que entra por HTTP (controllers, requests, responses), `messaging/` lo que
@@ -256,8 +258,8 @@ sus payloads, está en el
 
 | Stream | Rol | Qué trae |
 |---|---|---|
-| `snippets.out` | Lo lee, con el consumer group `printscript` | `snippet-saved`, `snippet-needs-lint`, `snippet-needs-format` (y otros que se ignoran) |
-| `printscript.out` | Lo publica | `lint-finished`, `format-finished`, `lint-rules-changed`, `format-rules-changed`, `parser-released` |
+| `snippets.out` | Lo lee, con el consumer group `printscript` | `snippet-saved`, `snippet-needs-lint`, `snippet-needs-format`, `snippet-needs-tests` (y otros que se ignoran) |
+| `printscript.out` | Lo publica | `lint-finished`, `format-finished`, `tests-finished`, `lint-rules-changed`, `format-rules-changed`, `parser-released` |
 | `printscript.dead` | Lo publica | Los mensajes de `snippets.out` que no se pudieron procesar |
 
 Cada entrada tiene los campos `id`, `type`, `correlationId` y `payload` (JSON), y uno opcional,
@@ -399,6 +401,34 @@ asset service en `formattedKey` y devuelve el revision que recibió:
 - **404 del original**, versión desconocida o reglas inválidas: igual que en lint.
 - **Transición.** Un evento sin `formattedKey` (snippets todavía manda `content`) se responde como
   antes, con el formateado en el evento: `format-finished {snippetId, revision, content}`.
+
+### Tests automáticos
+
+`feature/testing/` responde `snippet-needs-tests` con un `tests-finished` (US 16, issue #13). snippets
+lo pide cada vez que cambia el contenido, el lenguaje o la versión de un snippet, o se agrega, cambia
+o borra uno de sus tests. Corre todos los tests con el mismo `TestRunner` y los mismos límites
+(`EXECUTION_*`) que `POST /tests/run`:
+
+| Recibe | Publica |
+|---|---|
+| `snippet-needs-tests {snippetId, ownerId, language, version, contentKey, revision, tests: [{testId, inputs, expectedOutputs}]}` | `tests-finished {snippetId, revision, results: [{testId, result, outputs, error}]}` |
+
+```json
+{ "snippetId": "4f2a…", "revision": 4, "results": [
+  { "testId": "9c1e…", "result": "success", "outputs": ["name", "Ana"] },
+  { "testId": "77b0…", "result": "fail", "outputs": ["name"], "error": "runtime-error: No more inputs" } ] }
+```
+
+- `result` es `"success"` o `"fail"` y `error` falta si pasó, igual que en `POST /tests/run`. Los
+  resultados van en el orden de `tests`.
+- **El código se baja entero antes de correr nada**, una sola vez para todos los tests: así un asset
+  service lento no se confunde con un snippet que tarda más que el timeout. Más de 1.000.000 de
+  caracteres no se corre y va a `printscript.dead`.
+- Solo `contentKey`: es un evento nuevo, no hay transición con `content`.
+- Un test que falla (por output distinto, error de ejecución, timeout o límite de outputs) es un
+  resultado, no se reintenta.
+- **404 del `contentKey`**, error de red o del asset service (también a mitad del body) y versión
+  desconocida: igual que en lint.
 
 ### Reglas cambiadas
 

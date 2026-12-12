@@ -30,13 +30,13 @@ bucket y de las claves: printscript no arma ninguna.
   Así un formateo viejo que llega tarde no pisa uno nuevo. `format-finished` devuelve exactamente
   ese `formattedKey`.
 
-**Cada resultado lleva su `revision`.** `lint-finished` y `format-finished` devuelven la revisión
+**Cada resultado lleva su `revision`.** `lint-finished`, `format-finished` y `tests-finished` devuelven la revisión
 que recibieron. snippets acepta solo la del último pedido.
 
-**Nombres en pasado** para los hechos: `snippet-saved`, `lint-finished`, `format-finished`,
+**Nombres en pasado** para los hechos: `snippet-saved`, `lint-finished`, `format-finished`, `tests-finished`,
 `lint-rules-changed`, `format-rules-changed`, `parser-released`.
 
-**`snippet-needs-lint` y `snippet-needs-format` son *messages*, no *events*.** Son órdenes punto a
+**`snippet-needs-lint`, `snippet-needs-format` y `snippet-needs-tests` son *messages*, no *events*.** Son órdenes punto a
 punto: snippets le pide a un servicio de lenguaje que haga algo con un snippet. Se aceptan así
 porque:
 

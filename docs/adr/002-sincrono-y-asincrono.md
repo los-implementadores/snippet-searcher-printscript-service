@@ -27,6 +27,7 @@ Hay que decidir, para cada operación, si alguien espera la respuesta.
 |---|---|---|
 | `snippet-saved` | lintea y formatea al guardar | `lint-finished`, `format-finished` |
 | `snippet-needs-lint` / `snippet-needs-format` | relintea o reformatea uno | ídem |
+| `snippet-needs-tests` | corre todos los tests de uno (US 16) | `tests-finished` |
 | (`PUT /rules/*` que cambia la config) | avisa que cambiaron las reglas | `lint-rules-changed`, `format-rules-changed` |
 | (arranque con PrintScript nuevo) | avisa que hay que revalidar | `parser-released` |
 
