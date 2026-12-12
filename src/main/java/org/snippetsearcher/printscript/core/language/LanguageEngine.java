@@ -39,6 +39,15 @@ public interface LanguageEngine {
   String OUTPUT_LIMIT = "output-limit";
 
   /**
+   * Rule of a {@link Violation} for an {@link InteractiveRun} whose user did not send an input
+   * within {@link ExecutionLimits#inputTimeout}.
+   */
+  String INPUT_TIMEOUT = "input-timeout";
+
+  /** Rule of a {@link Violation} for an {@link InteractiveRun} stopped with {@code cancel()}. */
+  String CANCELLED = "cancelled";
+
+  /**
    * Checks syntax and semantics without running the snippet.
    *
    * @return empty if the snippet is valid; otherwise the first error, and only that one
@@ -93,6 +102,20 @@ public interface LanguageEngine {
    * @throws UnsupportedVersionException if the version is unknown
    */
   ExecutionResult run(String content, String version, List<String> inputs, Map<String, String> env);
+
+  /**
+   * Starts the snippet and returns at once: it runs on its own thread, telling the listener what it
+   * prints, and stops at each {@code readInput} until {@link InteractiveRun#input} (US 10). Same
+   * limits as {@link #run}, where {@link ExecutionLimits#timeout} does not count the time waiting
+   * for inputs, plus {@link ExecutionLimits#inputTimeout} for each input.
+   *
+   * <p>A snippet that does not compile also finishes through the listener, with its error.
+   *
+   * @param env the only variables {@code readEnv} sees, as in {@link #run}
+   * @throws UnsupportedVersionException if the version is unknown; nothing was started
+   */
+  InteractiveRun start(
+      String content, String version, Map<String, String> env, ExecutionListener listener);
 
   /** The lint rules used when a user has not configured any. */
   Map<String, Object> defaultLintRules();

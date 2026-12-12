@@ -151,6 +151,36 @@ public class PrintScriptEngine implements LanguageEngine {
     }
   }
 
+  @Override
+  public InteractiveRun start(
+      String content, String version, Map<String, String> env, ExecutionListener listener) {
+    LanguageVersion languageVersion = parseVersion(version);
+    Map<String, String> variables = Map.copyOf(env);
+    InteractiveSession session = new InteractiveSession(limits, listener);
+    session.attach(
+        executor.submit(() -> runInteractive(session, content, languageVersion, variables)));
+    executor.submit(session::supervise);
+    return session;
+  }
+
+  private void runInteractive(
+      InteractiveSession session,
+      String content,
+      LanguageVersion version,
+      Map<String, String> env) {
+    ExecutionIo io = new ExecutionIo(session::readInput, env::get, session::print);
+    try {
+      services.execution().execute(new StringReader(content), version, io);
+      session.complete(List.of());
+    } catch (InteractiveSession.Stopped e) {
+      // the session already finished and told its listener why
+    } catch (PrintScriptException e) {
+      if (!(e.getCause() instanceof InteractiveSession.Stopped)) {
+        session.complete(List.of(PrintScriptViolations.of(e)));
+      }
+    }
+  }
+
   @PreDestroy
   void shutdown() {
     executor.shutdownNow();
