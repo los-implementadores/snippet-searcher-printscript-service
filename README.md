@@ -54,6 +54,8 @@ uno:
 org.snippetsearcher.printscript
 ├── Application
 ├── feature/                 features independientes entre sí
+│   ├── language/
+│   │   └── api/             LanguageController y response: el lenguaje, sus versiones y su extensión
 │   ├── validation/
 │   │   └── api/             ValidationController, request y response
 │   ├── formatting/          SnippetFormatter
@@ -62,8 +64,10 @@ org.snippetsearcher.printscript
 │   ├── linting/             SnippetLinter
 │   │   └── messaging/       SnippetSaved, SnippetNeedsLint, sus handlers y LintFinished
 │   ├── testing/             TestRunner y SnippetTests
-│   │   ├── api/             TestRunController, request y response
+│   │   ├── api/             TestRunController, TestRunStream, request y response
 │   │   └── messaging/       SnippetNeedsTests, su handler y TestsFinished
+│   ├── execution/           ejecución interactiva (US 10)
+│   │   └── api/             WebSocket /run: ExecutionSocketHandler y sus mensajes
 │   └── parserrelease/       al arrancar, publica parser-released si cambió la versión de PrintScript
 ├── core/                    lo que usan las features
 │   ├── language/            el puerto LanguageEngine y su adapter de PrintScript
@@ -79,8 +83,9 @@ org.snippetsearcher.printscript
     └── assets/              adapter de SourceStore al asset service de la cátedra
 ```
 
-- Features (`feature/`): `validation`, `formatting` y `testing`, cada una con su endpoint (y
-  formatting y testing también por eventos, ver [Tests automáticos](#tests-automáticos)),
+- Features (`feature/`): `language`, `validation`, `formatting` y `testing`, cada una con su
+  endpoint (y formatting y testing también por eventos, ver
+  [Tests automáticos](#tests-automáticos)),
   `linting`, que lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)), y `parserrelease`,
   que corre al arrancar (ver [Parser nuevo](#parser-nuevo)). Dentro de cada
   feature, `api/` es lo que entra por HTTP (controllers, requests, responses), `messaging/` lo que
@@ -112,6 +117,28 @@ rompe una, el build falla con el nombre de la regla, el porqué y la línea que 
 Todos los endpoints piden `Authorization: Bearer <jwt>`. El snippets service reenvía el token del
 usuario. Los errores salen en RFC 7807 (`application/problem+json`).
 
+### `GET /language`
+
+Los metadatos del lenguaje (#48): qué lenguaje atiende el servicio, qué versiones acepta y qué
+extensión usan sus archivos. El snippets service lo usa para armar `GET /languages`, y la UI para
+saber qué versiones ofrecer.
+
+```http
+GET /language
+
+200 OK
+{"language": "printscript", "versions": ["1.0", "1.1"], "extension": "ps", "defaultVersion": "1.1"}
+```
+
+- `versions` sale del engine (`LanguageEngine.language()`, un `LanguageInfo`), no de la config:
+  una versión nueva de PrintScript que sume `1.2` aparece sola. Van de la más vieja a la más nueva.
+- `defaultVersion` es la más nueva, la que la UI propone al crear un snippet.
+- Es la misma lista que da el 400 de una versión desconocida: `Unknown PrintScript version: 9.9.
+  Supported: 1.0, 1.1`.
+- No confundir con `engineVersion()` (`2.0.0`), la versión de la librería, que usa
+  [Parser nuevo](#parser-nuevo).
+- **401** sin token.
+
 ### `POST /validate`
 
 El snippets service valida cada snippet antes de guardarlo (`HttpLanguageClient`). Revisa la sintaxis
@@ -128,7 +155,7 @@ POST /validate
 - **Un snippet inválido responde 200** con las violaciones. La lista vacía significa que es válido.
   PrintScript se frena en el primer error, así que hay como mucho una violación.
 - **400** si el request está mal armado: falta `content` o `version`, o la versión no existe
-  (las que hay son `1.0` y `1.1`).
+  (las que hay las lista [`GET /language`](#get-language)).
 - **401** sin token.
 - `line` y `column` empiezan en 1. Son 0 cuando PrintScript no dice dónde está el error.
 
@@ -169,6 +196,82 @@ POST /tests/run
   lista tiene un `null` o no es una lista.
 - **401** sin token.
 
+### `POST /tests/run/stream`
+
+Lo mismo que `/tests/run`, pero el output llega a medida que el snippet lo imprime (US 9), como
+[Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html). Mismo body. La
+UI no lo llama directo: snippets chequea el acceso, arma el request con el código y el test y le
+reenvía los eventos.
+
+```http
+POST /tests/run/stream
+Accept: text/event-stream
+{"content": "const n: number = readInput(\"N?\");\nprintln(n + 1);",
+ "version": "1.1", "inputs": ["4"], "expectedOutputs": ["N?", "5"]}
+
+200 OK
+Content-Type: text/event-stream
+
+event:output
+data:{"line":"N?"}
+
+event:output
+data:{"line":"5"}
+
+event:finished
+data:{"result":"success","outputs":["N?","5"]}
+```
+
+- Un `output` por cada línea que imprime, prompts de `readInput` incluidos, y un último `finished`
+  con el mismo body que respondería `/tests/run`. Después se cierra.
+- Un request mal armado o una versión que no existe responde **400** antes de abrir el stream.
+- **`finished` es el último evento.** Si el timeout vence mientras la corrida imprime, esa línea se
+  descarta: nunca llega un `output` después del `finished`.
+- **El `finished` de este stream no es el de `WS /run`.** Acá es el body de `/tests/run`:
+  `{result: "success" | "fail", outputs, error: "texto"}`. En `WS /run` es
+  `{type: "finished", result: "success" | "error", error: {rule, message, line, column}}`. Son dos
+  contratos distintos a propósito: los tests comparan outputs, la corrida interactiva informa la
+  violación.
+- Mismos límites que `/tests/run`. Si el cliente se va, la corrida se frena en el próximo
+  `println` (con la regla `cancelled`, que no llega a nadie: el cliente ya no está).
+- **Una corrida por vez la controla snippets.** Este servicio no limita cuántos streams hay abiertos
+  a la vez ni por usuario: cada uno corre en su propio hilo, con los límites de arriba.
+
+### `WS /run`: ejecución interactiva
+
+Corre un snippet mientras su usuario escribe los inputs a medida que los pide (US 10). Es un
+WebSocket: el handshake es un `GET` con `Authorization: Bearer <jwt>` como cualquier otro request.
+Solo lo usa el snippets service, que chequea que el usuario pueda leer el snippet, le manda el código
+y reenvía los mensajes al navegador (`WS /snippets/{id}/run` en snippets).
+
+Mensajes en JSON, con `type`:
+
+```
+cliente -> {"type": "start", "content": "const n: number = readInput(\"N?\");\nprintln(n * 2);", "version": "1.1", "env": {}}
+servidor -> {"type": "output", "line": "N?"}
+servidor -> {"type": "input-requested", "prompt": "N?"}
+cliente -> {"type": "input", "value": "4"}
+servidor -> {"type": "output", "line": "8"}
+servidor -> {"type": "finished", "result": "success"}
+```
+
+- **`start` va primero y una sola vez.** `env` es opcional. Una conexión es una corrida.
+- **El prompt de `readInput` llega como `output`** (igual que en `/tests/run`) y también en
+  `input-requested`, para mostrarlo al lado del input.
+- **`finished`** cierra la corrida: `result` es `success` o `error`, y con `error` viene la violación
+  (`{rule, message, line, column}`, con las [reglas](#reglas)). Después el servidor cierra el socket
+  (1000).
+- **Un input mandado antes de que lo pida** espera al próximo `readInput`.
+- **Límites:** los de `/tests/run`, salvo que `EXECUTION_TIMEOUT` no cuenta el tiempo esperando al
+  usuario, que tiene `EXECUTION_INPUT_TIMEOUT` (2 min) para cada input. Al pasarlo termina con
+  `input-timeout`.
+- **Si el cliente cierra el socket, la corrida se corta**: el snippet no queda esperando un input.
+- **Logs:** las líneas de la corrida llevan el correlation id y el usuario del handshake
+  (`X-Correlation-Id` si viene, como en cualquier request), aunque corran en otros hilos.
+- **Un mensaje fuera de protocolo** (JSON roto, `input` antes de `start`, un segundo `start`, una
+  versión que no existe, `start` sin `content` o `version`) cierra el socket con 1007 y el motivo.
+- **401** en el handshake sin token.
+
 ### Reglas
 
 El campo `rule` de una violación es una de estas claves. Son estables: los clientes pueden
@@ -179,8 +282,10 @@ compararlas.
 | `syntax-error` | Error léxico o de sintaxis: un token que no existe, una sentencia mal cerrada, una construcción de 1.1 en 1.0 |
 | `semantic-error` | El snippet parsea pero no tiene sentido: tipos que no coinciden, variables sin declarar o redeclaradas, asignar a una `const` |
 | `runtime-error` | Error al ejecutar el snippet. No sale de `/validate`, que no lo corre |
-| `timeout` | La corrida tardó más que `EXECUTION_TIMEOUT` (`/tests/run`) |
-| `output-limit` | La corrida imprimió más de `EXECUTION_MAX_OUTPUTS` líneas (`/tests/run`) |
+| `timeout` | La corrida tardó más que `EXECUTION_TIMEOUT` (`/tests/run`, `/run`) |
+| `output-limit` | La corrida imprimió más de `EXECUTION_MAX_OUTPUTS` líneas (`/tests/run`, `/run`) |
+| `input-timeout` | El usuario no mandó un input en `EXECUTION_INPUT_TIMEOUT` (`/run`) |
+| `cancelled` | La corrida se cortó porque el cliente cerró el socket (`/run`; no le llega a nadie) |
 
 Las violaciones del linter usan la clave de la regla de lint que se rompe (las de PrintScript).
 
@@ -331,9 +436,9 @@ del bucket y de las claves: acá se usan las que llegan y no se arma ninguna. El
 - **Streaming.** El body se lee como `InputStream` y llega como `Reader` al lexer
   (`core.storage.SourceStore` → `LanguageEngine.lint(Reader, ...)`): el código nunca está entero en
   memoria.
-- **Transición.** Mientras snippets siga mandando `content`, un evento sin `contentKey` usa
-  `content`. Si vienen los dos, gana `contentKey`. Sin ninguno de los dos, el payload es inválido y va
-  directo a `printscript.dead`.
+- **Siempre por clave.** `contentKey` es obligatorio. Un evento sin `contentKey` es un payload
+  inválido y va directo a `printscript.dead`, traiga o no `content`. Si todavía llega un campo
+  `content`, se ignora (como cualquier campo desconocido) y el código se lee igual del asset service.
 - **404** (el snippet se borró después del evento): se loguea, se confirma y se saltea, sin dead
   letter ni reintentos. No hay nada que lintear ni a quién avisar.
 - **Error de red, timeout o 5xx** (leyendo o escribiendo): el handler falla y el mensaje se reintenta; después de
@@ -349,10 +454,10 @@ reglas de lint del `ownerId` (`RulesService.lintConfig`) y devuelve el revision 
 
 | Recibe | Revision que devuelve | Publica |
 |---|---|---|
-| `snippet-saved {snippetId, ownerId, language, version, contentKey, content, lintRevision, formatRevision}` | `lintRevision` | `lint-finished {snippetId, revision, violations: [{rule, message, line, column}]}` |
-| `snippet-needs-lint {snippetId, ownerId, language, version, contentKey, content, revision}` | `revision` | ídem |
+| `snippet-saved {snippetId, ownerId, language, version, contentKey, formattedKey, lintRevision, formatRevision}` | `lintRevision` | `lint-finished {snippetId, revision, violations: [{rule, message, line, column}]}` |
+| `snippet-needs-lint {snippetId, ownerId, language, version, contentKey, revision}` | `revision` | ídem |
 
-`contentKey` es `{container, key}`; hace falta `contentKey` o `content` (ver arriba). Por ejemplo:
+`contentKey` es `{container, key}` y es obligatorio (ver arriba). Por ejemplo:
 
 ```json
 {
@@ -399,8 +504,9 @@ asset service en `formattedKey` y devuelve el revision que recibió:
 - **Si falla la escritura** (red, timeout, 5xx): reintento y, después de `EVENTS_MAX_DELIVERIES`,
   `printscript.dead`. Como lint y format comparten la transacción, se reintentan los dos.
 - **404 del original**, versión desconocida o reglas inválidas: igual que en lint.
-- **Transición.** Un evento sin `formattedKey` (snippets todavía manda `content`) se responde como
-  antes, con el formateado en el evento: `format-finished {snippetId, revision, content}`.
+- **Claves obligatorias.** Sin `contentKey` o sin `formattedKey`, el payload es inválido y va directo
+  a `printscript.dead`. Como lint y format leen el mismo `snippet-saved`, un `snippet-saved` sin
+  `formattedKey` tampoco se lintea. El formateado nunca viaja en el evento.
 
 ### Tests automáticos
 
@@ -424,6 +530,15 @@ o borra uno de sus tests. Corre todos los tests con el mismo `TestRunner` y los 
 - **El código se baja entero antes de correr nada**, una sola vez para todos los tests: así un asset
   service lento no se confunde con un snippet que tarda más que el timeout. Más de 1.000.000 de
   caracteres no se corre y va a `printscript.dead`.
+- **Tope de tiempo por snippet.** Los tests corren uno tras otro en el hilo del consumer y del
+  relay del outbox, así que un snippet con muchos tests lentos frenaría todo lo demás. Todos juntos
+  tienen `EXECUTION_TESTS_BUDGET` (30 s): el test que no llegó a empezar cuando se acaba sale como
+  `fail` con `timeout: the tests of the snippet went past … ms`, sin correrse. Un snippet tarda a
+  lo sumo el tope más el `EXECUTION_TIMEOUT` del test que estaba corriendo.
+- **`tests: []`** no publica nada: el mensaje se confirma y listo.
+- **Abierto:** la descarga y las corridas pasan dentro de la transacción del dispatcher
+  (`messaging/`), igual que lint y format. Sacarlas de ahí obliga a cambiar el dispatcher, así que
+  queda como mejora aparte; el tope de arriba acota cuánto puede durar.
 - Solo `contentKey`: es un evento nuevo, no hay transición con `content`.
 - Un test que falla (por output distinto, error de ejecución, timeout o límite de outputs) es un
   resultado, no se reintenta.
@@ -497,7 +612,7 @@ class SnippetSavedHandler implements MessageHandler<SnippetSaved> {
   }
 }
 
-record SnippetSaved(@NotNull UUID snippetId, @NotBlank String language, @NotBlank String content, ...) {}
+record SnippetSaved(@NotNull UUID snippetId, @NotBlank String language, @Valid @NotNull ContentKey contentKey, ...) {}
 ```
 
 - El payload es un record con anotaciones de Bean Validation: lo que no cumple va al dead letter.
@@ -590,6 +705,8 @@ CI se sube como el artifact `coverage-report`.
 | `EVENTS_MAX_DELIVERIES` | `5` | Intentos antes de mandarlo al dead letter |
 | `EVENTS_POLL_INTERVAL_MS` | `500` | Cada cuánto lee el stream y vacía el outbox |
 | `EXECUTION_TIMEOUT` / `EXECUTION_MAX_OUTPUTS` | `5s` / `1000` | Límites de cada corrida de un snippet |
+| `EXECUTION_TESTS_BUDGET` | `30s` | En `snippet-needs-tests`, el tiempo de todos los tests de un snippet juntos |
+| `EXECUTION_INPUT_TIMEOUT` | `2m` | En `/run`, cuánto espera el snippet cada input del usuario |
 | `NEW_RELIC_AGENT_ENABLED` / `NEW_RELIC_LICENSE_KEY` | `false` / vacía | Solo en la imagen de Docker |
 | `GPR_USER` / `GPR_KEY` | obligatorias para `docker compose build` | Credenciales de GitHub Packages para bajar PrintScript. Build secrets: no llegan a la imagen |
 

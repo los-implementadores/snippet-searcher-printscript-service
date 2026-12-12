@@ -43,7 +43,9 @@ class ArchitectureTest {
           "feature.formatting",
           "feature.testing",
           "feature.linting",
-          "feature.parserrelease");
+          "feature.parserrelease",
+          "feature.language",
+          "feature.execution");
 
   /** Modules the features build on ({@code core/}). */
   private static final List<String> CORE =
@@ -98,7 +100,7 @@ class ArchitectureTest {
                   .toList())
           .as("features should not depend on each other")
           .because(
-              "validation, formatting, testing, linting and parserrelease are independent"
+              "validation, formatting, testing, linting, parserrelease and language are independent"
                   + " features: one can change or be removed without touching the others; what they"
                   + " share goes to core/language/ or core/rules/");
 

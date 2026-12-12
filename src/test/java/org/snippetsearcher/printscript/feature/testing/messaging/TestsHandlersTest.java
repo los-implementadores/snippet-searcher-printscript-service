@@ -115,6 +115,18 @@ class TestsHandlersTest {
   }
 
   @Test
+  void aSnippetWithoutTestsPublishesNothingAndTheMessageIsConfirmed() {
+    String messageId = UUID.randomUUID().toString();
+
+    dispatch(messageId, needsTests(1L, List.of()));
+
+    assertThat(outbox()).isEmpty();
+    assertThat(processed(messageId)).isTrue();
+    verify(sources, never()).open(key);
+    verify(engine, never()).run(anyString(), anyString(), anyList(), anyMap());
+  }
+
+  @Test
   void aDeletedSnippetIsSkippedWithoutRetries() {
     when(sources.open(key)).thenThrow(new SourceNotFoundException(key));
     String messageId = UUID.randomUUID().toString();

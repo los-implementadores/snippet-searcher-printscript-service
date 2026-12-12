@@ -3,18 +3,23 @@ package org.snippetsearcher.printscript.feature.testing;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.snippetsearcher.printscript.core.language.LanguageEngine;
 import org.snippetsearcher.printscript.core.language.UnsupportedVersionException;
 import org.snippetsearcher.printscript.core.storage.ContentKey;
 import org.snippetsearcher.printscript.core.storage.SourceNotFoundException;
 import org.snippetsearcher.printscript.core.storage.SourceStore;
+import org.snippetsearcher.printscript.feature.testing.api.TestRunResponse;
 import org.snippetsearcher.printscript.feature.testing.messaging.SnippetNeedsTests;
 import org.snippetsearcher.printscript.feature.testing.messaging.TestsFinished;
 import org.snippetsearcher.printscript.messaging.EventPublisher;
 import org.snippetsearcher.printscript.messaging.UnprocessableMessageException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -27,6 +32,11 @@ import org.springframework.stereotype.Service;
  * asset service fails, even halfway through the body, the exception reaches the consumer and the
  * message is retried. An unknown version, or code over {@link #MAX_SOURCE_CHARS}, can't be fixed by
  * retrying: the message goes to the dead letter stream.
+ *
+ * <p>The tests run one after another on the thread of the consumer and the outbox relay, so the
+ * whole snippet has a time budget: a test that has not started when it runs out is not run and
+ * fails with {@link LanguageEngine#TIMEOUT}. A snippet can then take at most the budget plus the
+ * timeout of the test that was running.
  */
 @Service
 public class SnippetTests {
@@ -39,15 +49,35 @@ public class SnippetTests {
   private final TestRunner runner;
   private final SourceStore sources;
   private final EventPublisher events;
+  private final Duration budget;
 
-  public SnippetTests(TestRunner runner, SourceStore sources, EventPublisher events) {
+  /**
+   * @param budget the most time all the tests of a snippet may take to start ({@code
+   *     execution.tests-budget}, {@code EXECUTION_TESTS_BUDGET})
+   */
+  public SnippetTests(
+      TestRunner runner,
+      SourceStore sources,
+      EventPublisher events,
+      @Value("${execution.tests-budget:30s}") Duration budget) {
+    if (budget.isNegative() || budget.isZero()) {
+      throw new IllegalArgumentException("execution.tests-budget must be positive");
+    }
     this.runner = runner;
     this.sources = sources;
     this.events = events;
+    this.budget = budget;
   }
 
   /** Runs inside the dispatcher's transaction, so the result is published only if it commits. */
   public void runAll(SnippetNeedsTests request) {
+    if (request.tests().isEmpty()) {
+      LOGGER.info(
+          "snippet without tests, nothing to run: snippetId={} revision={}",
+          request.snippetId(),
+          request.revision());
+      return;
+    }
     String content;
     try {
       content = download(request.snippetId(), request.contentKey());
@@ -59,25 +89,7 @@ public class SnippetTests {
           e.getMessage());
       return;
     }
-    List<TestsFinished.TestResult> results;
-    try {
-      results =
-          request.tests().stream()
-              .map(
-                  test ->
-                      TestsFinished.TestResult.of(
-                          test.testId(),
-                          runner.run(
-                              content,
-                              request.version(),
-                              test.inputs(),
-                              test.expectedOutputs(),
-                              Map.of())))
-              .toList();
-    } catch (UnsupportedVersionException e) {
-      throw new UnprocessableMessageException(
-          "Cannot run the tests of snippet " + request.snippetId() + ": " + e.getMessage(), e);
-    }
+    List<TestsFinished.TestResult> results = runTests(request, content);
     events.publish(
         TestsFinished.TYPE, new TestsFinished(request.snippetId(), request.revision(), results));
     LOGGER.info(
@@ -86,6 +98,36 @@ public class SnippetTests {
         request.revision(),
         results.size(),
         results.stream().filter(result -> result.error() != null).count());
+  }
+
+  private List<TestsFinished.TestResult> runTests(SnippetNeedsTests request, String content) {
+    long deadline = System.nanoTime() + budget.toNanos();
+    List<TestsFinished.TestResult> results = new ArrayList<>();
+    for (SnippetNeedsTests.TestToRun test : request.tests()) {
+      if (System.nanoTime() - deadline >= 0) {
+        results.add(
+            TestsFinished.TestResult.of(
+                test.testId(),
+                TestRunResponse.fail(
+                    List.of(),
+                    LanguageEngine.TIMEOUT
+                        + ": the tests of the snippet went past "
+                        + budget.toMillis()
+                        + " ms")));
+        continue;
+      }
+      try {
+        results.add(
+            TestsFinished.TestResult.of(
+                test.testId(),
+                runner.run(
+                    content, request.version(), test.inputs(), test.expectedOutputs(), Map.of())));
+      } catch (UnsupportedVersionException e) {
+        throw new UnprocessableMessageException(
+            "Cannot run the tests of snippet " + request.snippetId() + ": " + e.getMessage(), e);
+      }
+    }
+    return results;
   }
 
   private String download(String snippetId, ContentKey key) {

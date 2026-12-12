@@ -2,6 +2,7 @@ package org.snippetsearcher.printscript.feature.testing;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.snippetsearcher.printscript.core.language.ExecutionResult;
 import org.snippetsearcher.printscript.core.language.LanguageEngine;
 import org.snippetsearcher.printscript.core.language.Violation;
@@ -36,6 +37,17 @@ public class TestRunner {
   }
 
   /**
+   * {@link #run(TestRunRequest)} telling {@code onOutput} each line as soon as the snippet prints
+   * it (US 9). If {@code onOutput} throws (the client left), the run stops.
+   */
+  public TestRunResponse run(TestRunRequest request, Consumer<String> onOutput) {
+    return judge(
+        request.expectedOutputs(),
+        engine.run(
+            request.content(), request.version(), request.inputs(), request.env(), onOutput));
+  }
+
+  /**
    * Runs one test of a snippet whose code is already in memory: the execution timeout must not
    * count the time it took to download it.
    *
@@ -48,7 +60,18 @@ public class TestRunner {
       List<String> inputs,
       List<String> expectedOutputs,
       Map<String, String> env) {
-    ExecutionResult result = engine.run(content, version, inputs, env);
+    return judge(expectedOutputs, engine.run(content, version, inputs, env));
+  }
+
+  /**
+   * @throws org.snippetsearcher.printscript.core.language.UnsupportedVersionException if the
+   *     version is unknown
+   */
+  public void requireVersion(String version) {
+    engine.requireVersion(version);
+  }
+
+  private static TestRunResponse judge(List<String> expectedOutputs, ExecutionResult result) {
     List<String> outputs = result.outputs();
     if (!result.succeeded()) {
       return TestRunResponse.fail(outputs, describe(result.errors().getFirst()));

@@ -36,7 +36,6 @@ class SnippetNeedsFormatHandler implements MessageHandler<SnippetNeedsFormat> {
             payload.ownerId(),
             payload.version(),
             payload.contentKey(),
-            payload.content(),
             payload.formattedKey(),
             payload.revision()));
   }

@@ -4,6 +4,8 @@ import java.io.Reader;
 import java.io.Writer;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * What the service needs from a snippet language. The rest of the service depends on this port and
@@ -37,6 +39,15 @@ public interface LanguageEngine {
    * ExecutionLimits#maxOutputs}.
    */
   String OUTPUT_LIMIT = "output-limit";
+
+  /**
+   * Rule of a {@link Violation} for an {@link InteractiveRun} whose user did not send an input
+   * within {@link ExecutionLimits#inputTimeout}.
+   */
+  String INPUT_TIMEOUT = "input-timeout";
+
+  /** Rule of a {@link Violation} for an {@link InteractiveRun} stopped with {@code cancel()}. */
+  String CANCELLED = "cancelled";
 
   /**
    * Checks syntax and semantics without running the snippet.
@@ -92,7 +103,48 @@ public interface LanguageEngine {
    *     snippet must not be able to read the service's secrets
    * @throws UnsupportedVersionException if the version is unknown
    */
-  ExecutionResult run(String content, String version, List<String> inputs, Map<String, String> env);
+  default ExecutionResult run(
+      String content, String version, List<String> inputs, Map<String, String> env) {
+    // Nobody watches this run as it goes (a no-op: printed lines are never null)
+    return run(content, version, inputs, env, Objects::requireNonNull);
+  }
+
+  /**
+   * {@link #run(String, String, List, Map)} telling {@code onOutput} each line as soon as the
+   * snippet prints it, prompts of {@code readInput} included, so the caller can show the run as it
+   * goes (US 9). {@code onOutput} runs on the thread of the run: if it throws, the run stops there
+   * and this method throws the same exception.
+   *
+   * @throws UnsupportedVersionException if the version is unknown
+   */
+  ExecutionResult run(
+      String content,
+      String version,
+      List<String> inputs,
+      Map<String, String> env,
+      Consumer<String> onOutput);
+
+  /**
+   * Fails fast on an unknown version, before starting anything that cannot answer a 400 anymore (a
+   * stream that already sent its headers).
+   *
+   * @throws UnsupportedVersionException if the version is unknown
+   */
+  void requireVersion(String version);
+
+  /**
+   * Starts the snippet and returns at once: it runs on its own thread, telling the listener what it
+   * prints, and stops at each {@code readInput} until {@link InteractiveRun#input} (US 10). Same
+   * limits as {@link #run}, where {@link ExecutionLimits#timeout} does not count the time waiting
+   * for inputs, plus {@link ExecutionLimits#inputTimeout} for each input.
+   *
+   * <p>A snippet that does not compile also finishes through the listener, with its error.
+   *
+   * @param env the only variables {@code readEnv} sees, as in {@link #run}
+   * @throws UnsupportedVersionException if the version is unknown; nothing was started
+   */
+  InteractiveRun start(
+      String content, String version, Map<String, String> env, ExecutionListener listener);
 
   /** The lint rules used when a user has not configured any. */
   Map<String, Object> defaultLintRules();
@@ -113,4 +165,10 @@ public interface LanguageEngine {
    * snippet has to be checked again (issue #12).
    */
   String engineVersion();
+
+  /**
+   * The language this engine serves: its name, its file extension and the versions a snippet can be
+   * written in. Every {@link UnsupportedVersionException} lists these same versions.
+   */
+  LanguageInfo language();
 }

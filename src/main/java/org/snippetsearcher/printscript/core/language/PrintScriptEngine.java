@@ -9,9 +9,8 @@ import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -20,10 +19,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import org.printscript.interpreter.ExecutionIo;
 import org.printscript.rules.RuleConfig;
-import org.printscript.rules.RuleDefinition;
-import org.printscript.rules.RuleValue;
 import org.printscript.runner.LanguageServices;
 import org.printscript.runner.LanguageVersion;
 import org.printscript.source.PrintScriptException;
@@ -43,6 +41,13 @@ public class PrintScriptEngine implements LanguageEngine {
   private static final String VERSION_RESOURCE = "printscript-version.properties";
 
   private static final String ENGINE_VERSION = readEngineVersion();
+
+  /** The versions in the order of {@link LanguageVersion}, which goes from oldest to newest. */
+  private static final LanguageInfo LANGUAGE =
+      new LanguageInfo(
+          "printscript",
+          "ps",
+          Arrays.stream(LanguageVersion.values()).map(LanguageVersion::label).toList());
 
   private final LanguageServices services = LanguageServices.printScript();
 
@@ -118,9 +123,13 @@ public class PrintScriptEngine implements LanguageEngine {
 
   @Override
   public ExecutionResult run(
-      String content, String version, List<String> inputs, Map<String, String> env) {
+      String content,
+      String version,
+      List<String> inputs,
+      Map<String, String> env,
+      Consumer<String> onOutput) {
     LanguageVersion languageVersion = parseVersion(version);
-    Run run = new Run(inputs, env, limits.maxOutputs());
+    Run run = new Run(inputs, env, limits.maxOutputs(), onOutput);
     Future<ExecutionResult> execution =
         executor.submit(() -> run.execute(services, content, languageVersion));
     try {
@@ -147,6 +156,41 @@ public class PrintScriptEngine implements LanguageEngine {
     }
   }
 
+  @Override
+  public void requireVersion(String version) {
+    parseVersion(version);
+  }
+
+  @Override
+  public InteractiveRun start(
+      String content, String version, Map<String, String> env, ExecutionListener listener) {
+    LanguageVersion languageVersion = parseVersion(version);
+    Map<String, String> variables = Map.copyOf(env);
+    InteractiveSession session = new InteractiveSession(limits, listener);
+    session.attach(
+        executor.submit(() -> runInteractive(session, content, languageVersion, variables)));
+    executor.submit(session::supervise);
+    return session;
+  }
+
+  private void runInteractive(
+      InteractiveSession session,
+      String content,
+      LanguageVersion version,
+      Map<String, String> env) {
+    ExecutionIo io = new ExecutionIo(session::readInput, env::get, session::print);
+    try {
+      services.execution().execute(new StringReader(content), version, io);
+      session.complete(List.of());
+    } catch (InteractiveSession.Stopped e) {
+      // the session already finished and told its listener why
+    } catch (PrintScriptException e) {
+      if (!(e.getCause() instanceof InteractiveSession.Stopped)) {
+        session.complete(List.of(PrintScriptViolations.of(e)));
+      }
+    }
+  }
+
   @PreDestroy
   void shutdown() {
     executor.shutdownNow();
@@ -154,22 +198,22 @@ public class PrintScriptEngine implements LanguageEngine {
 
   @Override
   public Map<String, Object> defaultLintRules() {
-    return toMap(services.analysis().defaultRules(), services.analysis().rules());
+    return RuleMapping.toMap(services.analysis().defaultRules(), services.analysis().rules());
   }
 
   @Override
   public Map<String, Object> defaultFormatRules() {
-    return toMap(services.formatting().defaultRules(), services.formatting().rules());
+    return RuleMapping.toMap(services.formatting().defaultRules(), services.formatting().rules());
   }
 
   @Override
   public List<RuleSpec> lintRuleSpecs() {
-    return toSpecs(services.analysis().rules());
+    return RuleMapping.toSpecs(services.analysis().rules());
   }
 
   @Override
   public List<RuleSpec> formatRuleSpecs() {
-    return toSpecs(services.formatting().rules());
+    return RuleMapping.toSpecs(services.formatting().rules());
   }
 
   /**
@@ -180,6 +224,11 @@ public class PrintScriptEngine implements LanguageEngine {
   @Override
   public String engineVersion() {
     return ENGINE_VERSION;
+  }
+
+  @Override
+  public LanguageInfo language() {
+    return LANGUAGE;
   }
 
   private static String readEngineVersion() {
@@ -205,58 +254,12 @@ public class PrintScriptEngine implements LanguageEngine {
     try {
       return LanguageVersion.fromLabel(version);
     } catch (IllegalArgumentException e) {
-      throw new UnsupportedVersionException(e.getMessage());
+      throw new UnsupportedVersionException(
+          "Unknown PrintScript version: "
+              + version
+              + ". Supported: "
+              + String.join(", ", LANGUAGE.versions()));
     }
-  }
-
-  /**
-   * {@link RuleConfig} only answers by key, so the keys are taken from the rules that exist: each
-   * rule's own key, its aliases and its parameters.
-   */
-  private static Map<String, Object> toMap(RuleConfig config, List<RuleDefinition> definitions) {
-    Map<String, Object> values = new LinkedHashMap<>();
-    for (RuleDefinition definition : definitions) {
-      List<String> keys = new ArrayList<>();
-      keys.add(definition.key());
-      keys.addAll(definition.aliases());
-      definition.parameters().forEach(parameter -> keys.add(parameter.key()));
-      for (String key : keys) {
-        config.get(key).ifPresent(value -> values.put(key, value));
-      }
-    }
-    return Collections.unmodifiableMap(values);
-  }
-
-  private static List<RuleSpec> toSpecs(List<RuleDefinition> definitions) {
-    return definitions.stream().map(PrintScriptEngine::toSpec).toList();
-  }
-
-  /**
-   * A flag with a parameter (the naming convention and its format) keeps its value in the
-   * parameter; any other rule with a value keeps it under its own key.
-   */
-  private static RuleSpec toSpec(RuleDefinition definition) {
-    List<RuleDefinition.Parameter> parameters = definition.parameters();
-    if (parameters.size() > 1) {
-      throw new IllegalStateException(
-          "Rules with more than one parameter are not supported: " + definition.key());
-    }
-    if (!parameters.isEmpty()) {
-      RuleDefinition.Parameter parameter = parameters.get(0);
-      return new RuleSpec(definition.key(), valueType(parameter.value()), parameter.key());
-    }
-    if (definition.value() == RuleValue.FLAG) {
-      return RuleSpec.flag(definition.key());
-    }
-    return new RuleSpec(definition.key(), valueType(definition.value()), definition.key());
-  }
-
-  private static RuleSpec.ValueType valueType(RuleValue value) {
-    return switch (value) {
-      case FLAG, BOOLEAN -> RuleSpec.ValueType.BOOLEAN;
-      case INTEGER -> RuleSpec.ValueType.INTEGER;
-      case TEXT -> RuleSpec.ValueType.TEXT;
-    };
   }
 
   /**
@@ -272,16 +275,31 @@ public class PrintScriptEngine implements LanguageEngine {
     private final Iterator<String> pendingInputs;
     private final Map<String, String> env;
     private final int maxOutputs;
+    private final Consumer<String> onOutput;
     private final List<String> outputs = new ArrayList<>();
     private volatile boolean stopped;
+    private volatile RuntimeException listenerFailure;
 
-    Run(List<String> inputs, Map<String, String> env, int maxOutputs) {
+    Run(List<String> inputs, Map<String, String> env, int maxOutputs, Consumer<String> onOutput) {
       this.pendingInputs = List.copyOf(inputs).iterator();
       this.env = Map.copyOf(env);
       this.maxOutputs = maxOutputs;
+      this.onOutput = onOutput;
     }
 
+    /**
+     * @throws RuntimeException what {@code onOutput} threw, if it did: the run stopped there
+     */
     ExecutionResult execute(LanguageServices services, String content, LanguageVersion version) {
+      ExecutionResult result = executeUpToTheEnd(services, content, version);
+      if (listenerFailure != null) {
+        throw listenerFailure;
+      }
+      return result;
+    }
+
+    private ExecutionResult executeUpToTheEnd(
+        LanguageServices services, String content, LanguageVersion version) {
       ExecutionIo io = new ExecutionIo(prompt -> nextInput(), env::get, this::print);
       try {
         services.execution().execute(new StringReader(content), version, io);
@@ -319,6 +337,13 @@ public class PrintScriptEngine implements LanguageEngine {
                   OUTPUT_LIMIT, "The snippet printed more than " + maxOutputs + " lines", 0, 0));
         }
         outputs.add(line);
+      }
+      try {
+        onOutput.accept(line);
+      } catch (RuntimeException e) {
+        listenerFailure = e;
+        throw new LimitReachedException(
+            new Violation(CANCELLED, "The snippet was stopped: " + e.getMessage(), 0, 0));
       }
     }
 
