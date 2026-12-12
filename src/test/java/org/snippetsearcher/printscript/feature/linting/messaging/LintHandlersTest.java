@@ -45,6 +45,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * {@code snippet-saved} and {@code snippet-needs-lint} through the dispatcher, as the consumer
@@ -72,6 +73,9 @@ class LintHandlersTest {
   private final String owner = "auth0|" + UUID.randomUUID();
 
   private final String snippetId = UUID.randomUUID().toString();
+
+  /** Where snippets says the code is; {@link #bucket} puts code there. */
+  private final ContentKey key = new ContentKey("snippets", snippetId);
 
   @BeforeEach
   void engineKnowsOneLintRule() {
@@ -160,47 +164,65 @@ class LintHandlersTest {
     assertThat(outbox()).isEmpty();
   }
 
-  /** Claim check (#27): the code comes by key from the asset service; content is the fallback. */
+  /** Claim check (#27, #32): the code always comes by key from the asset service. */
   @Nested
   class ClaimCheck {
 
     @Test
     void withAContentKeyTheCodeIsReadFromTheAssetService() {
-      ContentKey key = new ContentKey("snippets", snippetId);
-      when(sources.open(key)).thenReturn(new StringReader("println(\"from the bucket\");"));
+      bucket("println(\"from the bucket\");");
 
-      dispatch("snippet-needs-lint", needsLint(key, null, "1.1", 5L));
+      dispatch("snippet-needs-lint", needsLint(key, "1.1", 5L));
 
+      verify(sources).open(key);
       assertThat(linted).containsExactly("println(\"from the bucket\");");
       assertThat(lintFinished().get("revision").asLong()).isEqualTo(5);
     }
 
     @Test
-    void theContentKeyWinsOverTheContent() {
-      ContentKey key = new ContentKey("snippets", snippetId);
-      when(sources.open(key)).thenReturn(new StringReader("println(2);"));
+    void aContentFieldThatStillArrivesIsIgnored() {
+      bucket("println(2);");
 
-      dispatch("snippet-needs-lint", needsLint(key, "println(1);", "1.1", 5L));
+      dispatch(
+          "snippet-needs-lint", withField(needsLint(key, "1.1", 5L), "content", "println(1);"));
 
       assertThat(linted).containsExactly("println(2);");
     }
 
     @Test
-    void withoutAContentKeyTheContentIsUsed() {
-      dispatch("snippet-saved", saved("println(1);", 3, 1));
+    void unknownFieldsDoNotBreakTheDeserialization() {
+      dispatch("snippet-saved", withField(saved("println(1);", 3, 1), "someNewField", "x"));
 
-      assertThat(linted).containsExactly("println(1);");
-      verify(sources, never()).open(any());
       assertThat(lintFinished().get("revision").asLong()).isEqualTo(3);
     }
 
     @Test
+    void aSnippetNeedsLintWithoutContentKeyIsUnprocessable() {
+      String payload = withField(needsLint((ContentKey) null, "1.1", 5L), "content", "println(1);");
+
+      assertThatThrownBy(() -> dispatch("snippet-needs-lint", payload))
+          .isInstanceOf(UnprocessableMessageException.class)
+          .hasMessageContaining("contentKey");
+      verify(sources, never()).open(any());
+      assertThat(outbox()).isEmpty();
+    }
+
+    @Test
+    void aSnippetSavedWithoutContentKeyIsUnprocessable() {
+      String payload = withField(saved("println(1);", 3, 1), "contentKey", null);
+
+      assertThatThrownBy(() -> dispatch("snippet-saved", payload))
+          .isInstanceOf(UnprocessableMessageException.class)
+          .hasMessageContaining("contentKey");
+      assertThat(outbox()).isEmpty();
+    }
+
+    @Test
     void aDeletedSnippetIsSkippedWithoutRetries() {
-      ContentKey key = new ContentKey("snippets", snippetId);
       when(sources.open(key)).thenThrow(new SourceNotFoundException(key));
       String messageId = UUID.randomUUID().toString();
 
-      dispatch(messageId, "snippet-needs-lint", needsLint(key, null, "1.1", 5L));
+      dispatch(messageId, "snippet-needs-lint", needsLint(key, "1.1", 5L));
 
       assertThat(outbox()).isEmpty();
       assertThat(processed(messageId)).isTrue();
@@ -208,11 +230,10 @@ class LintHandlersTest {
 
     @Test
     void anAssetServiceThatFailsIsRetried() {
-      ContentKey key = new ContentKey("snippets", snippetId);
       when(sources.open(key))
           .thenThrow(new SourceUnavailableException("Asset service answered 503"));
       String messageId = UUID.randomUUID().toString();
-      String payload = needsLint(key, null, "1.1", 5L);
+      String payload = needsLint(key, "1.1", 5L);
 
       assertThatThrownBy(() -> dispatch(messageId, "snippet-needs-lint", payload))
           .isInstanceOf(SourceUnavailableException.class)
@@ -223,12 +244,11 @@ class LintHandlersTest {
 
     @Test
     void aReadThatFailsHalfwayIsRetried() {
-      ContentKey key = new ContentKey("snippets", snippetId);
-      when(sources.open(key)).thenReturn(new StringReader("println(1);"));
+      bucket("println(1);");
       doThrow(new UncheckedIOException(new IOException("Read timed out")))
           .when(engine)
           .lint(any(Reader.class), anyString(), anyMap());
-      String payload = needsLint(key, null, "1.1", 5L);
+      String payload = needsLint(key, "1.1", 5L);
 
       assertThatThrownBy(() -> dispatch("snippet-needs-lint", payload))
           .isInstanceOf(UncheckedIOException.class);
@@ -236,18 +256,8 @@ class LintHandlersTest {
     }
 
     @Test
-    void aPayloadWithoutContentKeyNorContentIsUnprocessable() {
-      String payload = needsLint(null, null, "1.1", 5L);
-
-      assertThatThrownBy(() -> dispatch("snippet-needs-lint", payload))
-          .isInstanceOf(UnprocessableMessageException.class)
-          .hasMessageContaining("contentKey or content");
-      assertThat(outbox()).isEmpty();
-    }
-
-    @Test
     void aContentKeyWithoutKeyIsUnprocessable() {
-      String payload = needsLint(new ContentKey("snippets", ""), null, "1.1", 5L);
+      String payload = needsLint(new ContentKey("snippets", ""), "1.1", 5L);
 
       assertThatThrownBy(() -> dispatch("snippet-needs-lint", payload))
           .isInstanceOf(UnprocessableMessageException.class)
@@ -305,23 +315,41 @@ class LintHandlersTest {
         "SELECT type, payload FROM outbox_message WHERE payload LIKE ?", "%" + snippetId + "%");
   }
 
-  private String saved(String content, long lintRevision, long formatRevision) {
+  /** The asset service has {@code code} under {@link #key}, as many times as it is read. */
+  private void bucket(String code) {
+    when(sources.open(key)).thenAnswer(invocation -> new StringReader(code));
+  }
+
+  /** {@code snippet-saved} as snippets sends it, with {@code code} in the bucket. */
+  private String saved(String code, long lintRevision, long formatRevision) {
+    bucket(code);
     return json.writeValueAsString(
         Map.of(
-            "snippetId", snippetId,
-            "ownerId", owner,
-            "language", "printscript",
-            "version", "1.1",
-            "content", content,
-            "lintRevision", lintRevision,
-            "formatRevision", formatRevision));
+            "snippetId",
+            snippetId,
+            "ownerId",
+            owner,
+            "language",
+            "printscript",
+            "version",
+            "1.1",
+            "contentKey",
+            Map.of("container", "snippets", "key", snippetId),
+            "formattedKey",
+            Map.of("container", "snippets", "key", snippetId + ".formatted." + formatRevision),
+            "lintRevision",
+            lintRevision,
+            "formatRevision",
+            formatRevision));
   }
 
-  private String needsLint(String content, String version, Long revision) {
-    return needsLint(null, content, version, revision);
+  /** {@code snippet-needs-lint} as snippets sends it, with {@code code} in the bucket. */
+  private String needsLint(String code, String version, Long revision) {
+    bucket(code);
+    return needsLint(key, version, revision);
   }
 
-  private String needsLint(ContentKey contentKey, String content, String version, Long revision) {
+  private String needsLint(ContentKey contentKey, String version, Long revision) {
     Map<String, Object> payload = new HashMap<>();
     payload.put("snippetId", snippetId);
     payload.put("ownerId", owner);
@@ -331,12 +359,20 @@ class LintHandlersTest {
       payload.put(
           "contentKey", Map.of("container", contentKey.container(), "key", contentKey.key()));
     }
-    if (content != null) {
-      payload.put("content", content);
-    }
     if (revision != null) {
       payload.put("revision", revision);
     }
     return json.writeValueAsString(payload);
+  }
+
+  /** {@code payload} with {@code field} set to {@code value}, or removed if it is {@code null}. */
+  private String withField(String payload, String field, String value) {
+    ObjectNode node = (ObjectNode) json.readTree(payload);
+    if (value == null) {
+      node.remove(field);
+    } else {
+      node.put(field, value);
+    }
+    return json.writeValueAsString(node);
   }
 }
