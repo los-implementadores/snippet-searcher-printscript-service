@@ -54,6 +54,8 @@ uno:
 org.snippetsearcher.printscript
 ├── Application
 ├── feature/                 features independientes entre sí
+│   ├── language/
+│   │   └── api/             LanguageController y response: el lenguaje, sus versiones y su extensión
 │   ├── validation/
 │   │   └── api/             ValidationController, request y response
 │   ├── formatting/          SnippetFormatter
@@ -78,7 +80,7 @@ org.snippetsearcher.printscript
     └── assets/              adapter de SourceStore al asset service de la cátedra
 ```
 
-- Features (`feature/`): `validation`, `formatting` y `testing`, cada una con su endpoint,
+- Features (`feature/`): `language`, `validation`, `formatting` y `testing`, cada una con su endpoint,
   `linting`, que lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)), y `parserrelease`,
   que corre al arrancar (ver [Parser nuevo](#parser-nuevo)). Dentro de cada
   feature, `api/` es lo que entra por HTTP (controllers, requests, responses), `messaging/` lo que
@@ -110,6 +112,28 @@ rompe una, el build falla con el nombre de la regla, el porqué y la línea que 
 Todos los endpoints piden `Authorization: Bearer <jwt>`. El snippets service reenvía el token del
 usuario. Los errores salen en RFC 7807 (`application/problem+json`).
 
+### `GET /language`
+
+Los metadatos del lenguaje (#48): qué lenguaje atiende el servicio, qué versiones acepta y qué
+extensión usan sus archivos. El snippets service lo usa para armar `GET /languages`, y la UI para
+saber qué versiones ofrecer.
+
+```http
+GET /language
+
+200 OK
+{"language": "printscript", "versions": ["1.0", "1.1"], "extension": "ps", "defaultVersion": "1.1"}
+```
+
+- `versions` sale del engine (`LanguageEngine.language()`, un `LanguageInfo`), no de la config:
+  una versión nueva de PrintScript que sume `1.2` aparece sola. Van de la más vieja a la más nueva.
+- `defaultVersion` es la más nueva, la que la UI propone al crear un snippet.
+- Es la misma lista que da el 400 de una versión desconocida: `Unknown PrintScript version: 9.9.
+  Supported: 1.0, 1.1`.
+- No confundir con `engineVersion()` (`2.0.0`), la versión de la librería, que usa
+  [Parser nuevo](#parser-nuevo).
+- **401** sin token.
+
 ### `POST /validate`
 
 El snippets service valida cada snippet antes de guardarlo (`HttpLanguageClient`). Revisa la sintaxis
@@ -126,7 +150,7 @@ POST /validate
 - **Un snippet inválido responde 200** con las violaciones. La lista vacía significa que es válido.
   PrintScript se frena en el primer error, así que hay como mucho una violación.
 - **400** si el request está mal armado: falta `content` o `version`, o la versión no existe
-  (las que hay son `1.0` y `1.1`).
+  (las que hay las lista [`GET /language`](#get-language)).
 - **401** sin token.
 - `line` y `column` empiezan en 1. Son 0 cuando PrintScript no dice dónde está el error.
 

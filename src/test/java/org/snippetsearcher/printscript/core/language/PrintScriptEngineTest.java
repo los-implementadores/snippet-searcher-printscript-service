@@ -25,6 +25,35 @@ class PrintScriptEngineTest {
   }
 
   @Nested
+  class Metadata {
+
+    @Test
+    void knowsTheLanguageAndItsExtension() {
+      assertThat(engine.language().name()).isEqualTo("printscript");
+      assertThat(engine.language().extension()).isEqualTo("ps");
+    }
+
+    @Test
+    void supportsTheVersionsOfTheLibraryOldestFirst() {
+      assertThat(engine.language().versions()).containsExactly("1.0", "1.1");
+    }
+
+    @Test
+    void proposesTheNewestVersion() {
+      assertThat(engine.language().defaultVersion()).isEqualTo("1.1");
+    }
+
+    @Test
+    void anUnknownVersionListsTheSupportedOnes() {
+      assertThatThrownBy(() -> engine.validate("println(1);", "9.9"))
+          .isInstanceOf(UnsupportedVersionException.class)
+          .hasMessage(
+              "Unknown PrintScript version: 9.9. Supported: "
+                  + String.join(", ", engine.language().versions()));
+    }
+  }
+
+  @Nested
   class Validate {
 
     @Test

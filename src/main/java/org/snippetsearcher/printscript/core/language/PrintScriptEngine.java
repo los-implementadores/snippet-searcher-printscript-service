@@ -9,6 +9,7 @@ import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -43,6 +44,13 @@ public class PrintScriptEngine implements LanguageEngine {
   private static final String VERSION_RESOURCE = "printscript-version.properties";
 
   private static final String ENGINE_VERSION = readEngineVersion();
+
+  /** The versions in the order of {@link LanguageVersion}, which goes from oldest to newest. */
+  private static final LanguageInfo LANGUAGE =
+      new LanguageInfo(
+          "printscript",
+          "ps",
+          Arrays.stream(LanguageVersion.values()).map(LanguageVersion::label).toList());
 
   private final LanguageServices services = LanguageServices.printScript();
 
@@ -182,6 +190,11 @@ public class PrintScriptEngine implements LanguageEngine {
     return ENGINE_VERSION;
   }
 
+  @Override
+  public LanguageInfo language() {
+    return LANGUAGE;
+  }
+
   private static String readEngineVersion() {
     Properties properties = new Properties();
     try (InputStream in = PrintScriptEngine.class.getResourceAsStream(VERSION_RESOURCE)) {
@@ -205,7 +218,11 @@ public class PrintScriptEngine implements LanguageEngine {
     try {
       return LanguageVersion.fromLabel(version);
     } catch (IllegalArgumentException e) {
-      throw new UnsupportedVersionException(e.getMessage());
+      throw new UnsupportedVersionException(
+          "Unknown PrintScript version: "
+              + version
+              + ". Supported: "
+              + String.join(", ", LANGUAGE.versions()));
     }
   }
 
