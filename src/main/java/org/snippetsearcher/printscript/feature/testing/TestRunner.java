@@ -1,6 +1,7 @@
 package org.snippetsearcher.printscript.feature.testing;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import org.snippetsearcher.printscript.core.language.ExecutionResult;
 import org.snippetsearcher.printscript.core.language.LanguageEngine;
@@ -27,8 +28,12 @@ public class TestRunner {
   }
 
   public TestRunResponse run(TestRunRequest request) {
-    return judge(
-        request, engine.run(request.content(), request.version(), request.inputs(), request.env()));
+    return run(
+        request.content(),
+        request.version(),
+        request.inputs(),
+        request.expectedOutputs(),
+        request.env());
   }
 
   /**
@@ -37,9 +42,25 @@ public class TestRunner {
    */
   public TestRunResponse run(TestRunRequest request, Consumer<String> onOutput) {
     return judge(
-        request,
+        request.expectedOutputs(),
         engine.run(
             request.content(), request.version(), request.inputs(), request.env(), onOutput));
+  }
+
+  /**
+   * Runs one test of a snippet whose code is already in memory: the execution timeout must not
+   * count the time it took to download it.
+   *
+   * @throws org.snippetsearcher.printscript.core.language.UnsupportedVersionException if the
+   *     version is unknown
+   */
+  public TestRunResponse run(
+      String content,
+      String version,
+      List<String> inputs,
+      List<String> expectedOutputs,
+      Map<String, String> env) {
+    return judge(expectedOutputs, engine.run(content, version, inputs, env));
   }
 
   /**
@@ -50,12 +71,12 @@ public class TestRunner {
     engine.requireVersion(version);
   }
 
-  private static TestRunResponse judge(TestRunRequest request, ExecutionResult result) {
+  private static TestRunResponse judge(List<String> expectedOutputs, ExecutionResult result) {
     List<String> outputs = result.outputs();
     if (!result.succeeded()) {
       return TestRunResponse.fail(outputs, describe(result.errors().getFirst()));
     }
-    String mismatch = compare(request.expectedOutputs(), outputs);
+    String mismatch = compare(expectedOutputs, outputs);
     return mismatch == null
         ? TestRunResponse.success(outputs)
         : TestRunResponse.fail(outputs, mismatch);

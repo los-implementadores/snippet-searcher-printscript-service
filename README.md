@@ -63,8 +63,9 @@ org.snippetsearcher.printscript
 │   │   └── messaging/       SnippetSaved, SnippetNeedsFormat, sus handlers y FormatFinished
 │   ├── linting/             SnippetLinter
 │   │   └── messaging/       SnippetSaved, SnippetNeedsLint, sus handlers y LintFinished
-│   ├── testing/             TestRunner
-│   │   └── api/             TestRunController, request y response
+│   ├── testing/             TestRunner y SnippetTests
+│   │   ├── api/             TestRunController, TestRunStream, request y response
+│   │   └── messaging/       SnippetNeedsTests, su handler y TestsFinished
 │   ├── execution/           ejecución interactiva (US 10)
 │   │   └── api/             WebSocket /run: ExecutionSocketHandler y sus mensajes
 │   └── parserrelease/       al arrancar, publica parser-released si cambió la versión de PrintScript
@@ -82,7 +83,9 @@ org.snippetsearcher.printscript
     └── assets/              adapter de SourceStore al asset service de la cátedra
 ```
 
-- Features (`feature/`): `language`, `validation`, `formatting` y `testing`, cada una con su endpoint,
+- Features (`feature/`): `language`, `validation`, `formatting` y `testing`, cada una con su
+  endpoint (y formatting y testing también por eventos, ver
+  [Tests automáticos](#tests-automáticos)),
   `linting`, que lintea por eventos (ver [Lint asincrónico](#lint-asincrónico)), y `parserrelease`,
   que corre al arrancar (ver [Parser nuevo](#parser-nuevo)). Dentro de cada
   feature, `api/` es lo que entra por HTTP (controllers, requests, responses), `messaging/` lo que
@@ -360,8 +363,8 @@ sus payloads, está en el
 
 | Stream | Rol | Qué trae |
 |---|---|---|
-| `snippets.out` | Lo lee, con el consumer group `printscript` | `snippet-saved`, `snippet-needs-lint`, `snippet-needs-format` (y otros que se ignoran) |
-| `printscript.out` | Lo publica | `lint-finished`, `format-finished`, `lint-rules-changed`, `format-rules-changed`, `parser-released` |
+| `snippets.out` | Lo lee, con el consumer group `printscript` | `snippet-saved`, `snippet-needs-lint`, `snippet-needs-format`, `snippet-needs-tests` (y otros que se ignoran) |
+| `printscript.out` | Lo publica | `lint-finished`, `format-finished`, `tests-finished`, `lint-rules-changed`, `format-rules-changed`, `parser-released` |
 | `printscript.dead` | Lo publica | Los mensajes de `snippets.out` que no se pudieron procesar |
 
 Cada entrada tiene los campos `id`, `type`, `correlationId` y `payload` (JSON), y uno opcional,
@@ -504,6 +507,43 @@ asset service en `formattedKey` y devuelve el revision que recibió:
 - **Claves obligatorias.** Sin `contentKey` o sin `formattedKey`, el payload es inválido y va directo
   a `printscript.dead`. Como lint y format leen el mismo `snippet-saved`, un `snippet-saved` sin
   `formattedKey` tampoco se lintea. El formateado nunca viaja en el evento.
+
+### Tests automáticos
+
+`feature/testing/` responde `snippet-needs-tests` con un `tests-finished` (US 16, issue #13). snippets
+lo pide cada vez que cambia el contenido, el lenguaje o la versión de un snippet, o se agrega, cambia
+o borra uno de sus tests. Corre todos los tests con el mismo `TestRunner` y los mismos límites
+(`EXECUTION_*`) que `POST /tests/run`:
+
+| Recibe | Publica |
+|---|---|
+| `snippet-needs-tests {snippetId, ownerId, language, version, contentKey, revision, tests: [{testId, inputs, expectedOutputs}]}` | `tests-finished {snippetId, revision, results: [{testId, result, outputs, error}]}` |
+
+```json
+{ "snippetId": "4f2a…", "revision": 4, "results": [
+  { "testId": "9c1e…", "result": "success", "outputs": ["name", "Ana"] },
+  { "testId": "77b0…", "result": "fail", "outputs": ["name"], "error": "runtime-error: No more inputs" } ] }
+```
+
+- `result` es `"success"` o `"fail"` y `error` falta si pasó, igual que en `POST /tests/run`. Los
+  resultados van en el orden de `tests`.
+- **El código se baja entero antes de correr nada**, una sola vez para todos los tests: así un asset
+  service lento no se confunde con un snippet que tarda más que el timeout. Más de 1.000.000 de
+  caracteres no se corre y va a `printscript.dead`.
+- **Tope de tiempo por snippet.** Los tests corren uno tras otro en el hilo del consumer y del
+  relay del outbox, así que un snippet con muchos tests lentos frenaría todo lo demás. Todos juntos
+  tienen `EXECUTION_TESTS_BUDGET` (30 s): el test que no llegó a empezar cuando se acaba sale como
+  `fail` con `timeout: the tests of the snippet went past … ms`, sin correrse. Un snippet tarda a
+  lo sumo el tope más el `EXECUTION_TIMEOUT` del test que estaba corriendo.
+- **`tests: []`** no publica nada: el mensaje se confirma y listo.
+- **Abierto:** la descarga y las corridas pasan dentro de la transacción del dispatcher
+  (`messaging/`), igual que lint y format. Sacarlas de ahí obliga a cambiar el dispatcher, así que
+  queda como mejora aparte; el tope de arriba acota cuánto puede durar.
+- Solo `contentKey`: es un evento nuevo, no hay transición con `content`.
+- Un test que falla (por output distinto, error de ejecución, timeout o límite de outputs) es un
+  resultado, no se reintenta.
+- **404 del `contentKey`**, error de red o del asset service (también a mitad del body) y versión
+  desconocida: igual que en lint.
 
 ### Reglas cambiadas
 
@@ -665,6 +705,7 @@ CI se sube como el artifact `coverage-report`.
 | `EVENTS_MAX_DELIVERIES` | `5` | Intentos antes de mandarlo al dead letter |
 | `EVENTS_POLL_INTERVAL_MS` | `500` | Cada cuánto lee el stream y vacía el outbox |
 | `EXECUTION_TIMEOUT` / `EXECUTION_MAX_OUTPUTS` | `5s` / `1000` | Límites de cada corrida de un snippet |
+| `EXECUTION_TESTS_BUDGET` | `30s` | En `snippet-needs-tests`, el tiempo de todos los tests de un snippet juntos |
 | `EXECUTION_INPUT_TIMEOUT` | `2m` | En `/run`, cuánto espera el snippet cada input del usuario |
 | `NEW_RELIC_AGENT_ENABLED` / `NEW_RELIC_LICENSE_KEY` | `false` / vacía | Solo en la imagen de Docker |
 | `GPR_USER` / `GPR_KEY` | obligatorias para `docker compose build` | Credenciales de GitHub Packages para bajar PrintScript. Build secrets: no llegan a la imagen |

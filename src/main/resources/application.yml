@@ -87,5 +87,7 @@ management:
 execution:
   timeout: ${EXECUTION_TIMEOUT:5s}
   max-outputs: ${EXECUTION_MAX_OUTPUTS:1000}
+  # Of the tests of one snippet (US 16), together: the ones that have not started fail with timeout
+  tests-budget: ${EXECUTION_TESTS_BUDGET:30s}
   # In an interactive run (US 10), how long the snippet waits for each input of its user
   input-timeout: ${EXECUTION_INPUT_TIMEOUT:2m}
