@@ -2,8 +2,6 @@ package org.snippetsearcher.printscript.feature.testing.api;
 
 import jakarta.annotation.PreDestroy;
 import jakarta.validation.Valid;
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,21 +63,11 @@ public class TestRunController {
   }
 
   private void runAndSend(TestRunRequest request, SseEmitter emitter) {
+    TestRunStream stream = new TestRunStream(emitter);
     try {
-      TestRunResponse result =
-          runner.run(request, line -> send(emitter, "output", new TestOutputEvent(line)));
-      send(emitter, "finished", result);
-      emitter.complete();
+      stream.finish(runner.run(request, stream::output));
     } catch (RuntimeException e) {
-      emitter.completeWithError(e);
-    }
-  }
-
-  private static void send(SseEmitter emitter, String event, Object data) {
-    try {
-      emitter.send(SseEmitter.event().name(event).data(data, MediaType.APPLICATION_JSON));
-    } catch (IOException e) {
-      throw new UncheckedIOException("The client is gone", e);
+      stream.fail(e);
     }
   }
 }

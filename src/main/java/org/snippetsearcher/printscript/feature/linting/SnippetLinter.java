@@ -2,7 +2,6 @@ package org.snippetsearcher.printscript.feature.linting;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.util.List;
 import org.slf4j.Logger;
@@ -23,7 +22,7 @@ import org.springframework.stereotype.Service;
  * Lints a snippet with its owner's rules and publishes the result as {@code lint-finished}.
  *
  * <p>The code is read from the asset service by its {@code contentKey} (claim check), as a stream.
- * While snippets still sends the code in the event, an event without key uses its {@code content}.
+ * It never comes in the event.
  *
  * <p>A snippet that does not compile is a result too: its {@code lint-finished} has the error as
  * its only violation, and it is not retried. An unknown version or rules the engine rejects can't
@@ -52,17 +51,12 @@ public class SnippetLinter {
   /**
    * Runs inside the dispatcher's transaction, so the result is published only if it commits.
    *
-   * @param contentKey where the code is; if {@code null}, {@code content} is the code
+   * @param contentKey where the code is in the asset service
    */
   public void lint(
-      String snippetId,
-      String ownerId,
-      String version,
-      ContentKey contentKey,
-      String content,
-      long revision) {
+      String snippetId, String ownerId, String version, ContentKey contentKey, long revision) {
     List<LintFinished.LintViolation> violations;
-    try (Reader source = open(contentKey, content)) {
+    try (Reader source = sources.open(contentKey)) {
       violations =
           engine.lint(source, version, rules.lintConfig(ownerId)).stream()
               .map(LintFinished.LintViolation::of)
@@ -86,9 +80,5 @@ public class SnippetLinter {
         snippetId,
         revision,
         violations.size());
-  }
-
-  private Reader open(ContentKey contentKey, String content) {
-    return contentKey != null ? sources.open(contentKey) : new StringReader(content);
   }
 }
