@@ -63,6 +63,8 @@ org.snippetsearcher.printscript
 │   │   └── messaging/       SnippetSaved, SnippetNeedsLint, sus handlers y LintFinished
 │   ├── testing/             TestRunner
 │   │   └── api/             TestRunController, request y response
+│   ├── execution/           ejecución interactiva (US 10)
+│   │   └── api/             WebSocket /run: ExecutionSocketHandler y sus mensajes
 │   └── parserrelease/       al arrancar, publica parser-released si cambió la versión de PrintScript
 ├── core/                    lo que usan las features
 │   ├── language/            el puerto LanguageEngine y su adapter de PrintScript
@@ -167,6 +169,39 @@ POST /tests/run
   lista tiene un `null` o no es una lista.
 - **401** sin token.
 
+### `WS /run`: ejecución interactiva
+
+Corre un snippet mientras su usuario escribe los inputs a medida que los pide (US 10). Es un
+WebSocket: el handshake es un `GET` con `Authorization: Bearer <jwt>` como cualquier otro request.
+Solo lo usa el snippets service, que chequea que el usuario pueda leer el snippet, le manda el código
+y reenvía los mensajes al navegador (`WS /snippets/{id}/run` en snippets).
+
+Mensajes en JSON, con `type`:
+
+```
+cliente -> {"type": "start", "content": "const n: number = readInput(\"N?\");\nprintln(n * 2);", "version": "1.1", "env": {}}
+servidor -> {"type": "output", "line": "N?"}
+servidor -> {"type": "input-requested", "prompt": "N?"}
+cliente -> {"type": "input", "value": "4"}
+servidor -> {"type": "output", "line": "8"}
+servidor -> {"type": "finished", "result": "success"}
+```
+
+- **`start` va primero y una sola vez.** `env` es opcional. Una conexión es una corrida.
+- **El prompt de `readInput` llega como `output`** (igual que en `/tests/run`) y también en
+  `input-requested`, para mostrarlo al lado del input.
+- **`finished`** cierra la corrida: `result` es `success` o `error`, y con `error` viene la violación
+  (`{rule, message, line, column}`, con las [reglas](#reglas)). Después el servidor cierra el socket
+  (1000).
+- **Un input mandado antes de que lo pida** espera al próximo `readInput`.
+- **Límites:** los de `/tests/run`, salvo que `EXECUTION_TIMEOUT` no cuenta el tiempo esperando al
+  usuario, que tiene `EXECUTION_INPUT_TIMEOUT` (2 min) para cada input. Al pasarlo termina con
+  `input-timeout`.
+- **Si el cliente cierra el socket, la corrida se corta**: el snippet no queda esperando un input.
+- **Un mensaje fuera de protocolo** (JSON roto, `input` antes de `start`, un segundo `start`, una
+  versión que no existe, `start` sin `content` o `version`) cierra el socket con 1007 y el motivo.
+- **401** en el handshake sin token.
+
 ### Reglas
 
 El campo `rule` de una violación es una de estas claves. Son estables: los clientes pueden
@@ -177,8 +212,10 @@ compararlas.
 | `syntax-error` | Error léxico o de sintaxis: un token que no existe, una sentencia mal cerrada, una construcción de 1.1 en 1.0 |
 | `semantic-error` | El snippet parsea pero no tiene sentido: tipos que no coinciden, variables sin declarar o redeclaradas, asignar a una `const` |
 | `runtime-error` | Error al ejecutar el snippet. No sale de `/validate`, que no lo corre |
-| `timeout` | La corrida tardó más que `EXECUTION_TIMEOUT` (`/tests/run`) |
-| `output-limit` | La corrida imprimió más de `EXECUTION_MAX_OUTPUTS` líneas (`/tests/run`) |
+| `timeout` | La corrida tardó más que `EXECUTION_TIMEOUT` (`/tests/run`, `/run`) |
+| `output-limit` | La corrida imprimió más de `EXECUTION_MAX_OUTPUTS` líneas (`/tests/run`, `/run`) |
+| `input-timeout` | El usuario no mandó un input en `EXECUTION_INPUT_TIMEOUT` (`/run`) |
+| `cancelled` | La corrida se cortó porque el cliente cerró el socket (`/run`; no le llega a nadie) |
 
 Las violaciones del linter usan la clave de la regla de lint que se rompe (las de PrintScript).
 
@@ -561,6 +598,7 @@ CI se sube como el artifact `coverage-report`.
 | `EVENTS_MAX_DELIVERIES` | `5` | Intentos antes de mandarlo al dead letter |
 | `EVENTS_POLL_INTERVAL_MS` | `500` | Cada cuánto lee el stream y vacía el outbox |
 | `EXECUTION_TIMEOUT` / `EXECUTION_MAX_OUTPUTS` | `5s` / `1000` | Límites de cada corrida de un snippet |
+| `EXECUTION_INPUT_TIMEOUT` | `2m` | En `/run`, cuánto espera el snippet cada input del usuario |
 | `NEW_RELIC_AGENT_ENABLED` / `NEW_RELIC_LICENSE_KEY` | `false` / vacía | Solo en la imagen de Docker |
 | `GPR_USER` / `GPR_KEY` | obligatorias para `docker compose build` | Credenciales de GitHub Packages para bajar PrintScript. Build secrets: no llegan a la imagen |
 

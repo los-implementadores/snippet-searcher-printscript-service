@@ -43,7 +43,8 @@ class ArchitectureTest {
           "feature.formatting",
           "feature.testing",
           "feature.linting",
-          "feature.parserrelease");
+          "feature.parserrelease",
+          "feature.execution");
 
   /** Modules the features build on ({@code core/}). */
   private static final List<String> CORE =
