@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import org.printscript.interpreter.ExecutionIo;
 import org.printscript.rules.RuleConfig;
 import org.printscript.rules.RuleDefinition;
@@ -118,9 +119,13 @@ public class PrintScriptEngine implements LanguageEngine {
 
   @Override
   public ExecutionResult run(
-      String content, String version, List<String> inputs, Map<String, String> env) {
+      String content,
+      String version,
+      List<String> inputs,
+      Map<String, String> env,
+      Consumer<String> onOutput) {
     LanguageVersion languageVersion = parseVersion(version);
-    Run run = new Run(inputs, env, limits.maxOutputs());
+    Run run = new Run(inputs, env, limits.maxOutputs(), onOutput);
     Future<ExecutionResult> execution =
         executor.submit(() -> run.execute(services, content, languageVersion));
     try {
@@ -145,6 +150,11 @@ public class PrintScriptEngine implements LanguageEngine {
       }
       throw new IllegalStateException("Unexpected error while running a snippet", e.getCause());
     }
+  }
+
+  @Override
+  public void requireVersion(String version) {
+    parseVersion(version);
   }
 
   @PreDestroy
@@ -272,16 +282,31 @@ public class PrintScriptEngine implements LanguageEngine {
     private final Iterator<String> pendingInputs;
     private final Map<String, String> env;
     private final int maxOutputs;
+    private final Consumer<String> onOutput;
     private final List<String> outputs = new ArrayList<>();
     private volatile boolean stopped;
+    private volatile RuntimeException listenerFailure;
 
-    Run(List<String> inputs, Map<String, String> env, int maxOutputs) {
+    Run(List<String> inputs, Map<String, String> env, int maxOutputs, Consumer<String> onOutput) {
       this.pendingInputs = List.copyOf(inputs).iterator();
       this.env = Map.copyOf(env);
       this.maxOutputs = maxOutputs;
+      this.onOutput = onOutput;
     }
 
+    /**
+     * @throws RuntimeException what {@code onOutput} threw, if it did: the run stopped there
+     */
     ExecutionResult execute(LanguageServices services, String content, LanguageVersion version) {
+      ExecutionResult result = executeUpToTheEnd(services, content, version);
+      if (listenerFailure != null) {
+        throw listenerFailure;
+      }
+      return result;
+    }
+
+    private ExecutionResult executeUpToTheEnd(
+        LanguageServices services, String content, LanguageVersion version) {
       ExecutionIo io = new ExecutionIo(prompt -> nextInput(), env::get, this::print);
       try {
         services.execution().execute(new StringReader(content), version, io);
@@ -319,6 +344,13 @@ public class PrintScriptEngine implements LanguageEngine {
                   OUTPUT_LIMIT, "The snippet printed more than " + maxOutputs + " lines", 0, 0));
         }
         outputs.add(line);
+      }
+      try {
+        onOutput.accept(line);
+      } catch (RuntimeException e) {
+        listenerFailure = e;
+        throw new LimitReachedException(
+            new Violation(TIMEOUT, "The snippet was stopped: " + e.getMessage(), 0, 0));
       }
     }
 
