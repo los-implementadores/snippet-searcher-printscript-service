@@ -193,6 +193,47 @@ POST /tests/run
   lista tiene un `null` o no es una lista.
 - **401** sin token.
 
+### `POST /tests/run/stream`
+
+Lo mismo que `/tests/run`, pero el output llega a medida que el snippet lo imprime (US 9), como
+[Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html). Mismo body. La
+UI no lo llama directo: snippets chequea el acceso, arma el request con el código y el test y le
+reenvía los eventos.
+
+```http
+POST /tests/run/stream
+Accept: text/event-stream
+{"content": "const n: number = readInput(\"N?\");\nprintln(n + 1);",
+ "version": "1.1", "inputs": ["4"], "expectedOutputs": ["N?", "5"]}
+
+200 OK
+Content-Type: text/event-stream
+
+event:output
+data:{"line":"N?"}
+
+event:output
+data:{"line":"5"}
+
+event:finished
+data:{"result":"success","outputs":["N?","5"]}
+```
+
+- Un `output` por cada línea que imprime, prompts de `readInput` incluidos, y un último `finished`
+  con el mismo body que respondería `/tests/run`. Después se cierra.
+- Un request mal armado o una versión que no existe responde **400** antes de abrir el stream.
+- **`finished` es el último evento.** Si el timeout vence mientras la corrida imprime, esa línea se
+  descarta: nunca llega un `output` después del `finished`.
+- **El `finished` de este stream no es el de `WS /run`.** Acá es el body de `/tests/run`:
+  `{result: "success" | "fail", outputs, error: "texto"}`. En `WS /run` es
+  `{type: "finished", result: "success" | "error", error: {rule, message, line, column}}`. Son dos
+  contratos distintos a propósito: los tests comparan outputs, la corrida interactiva informa la
+  violación.
+- Mismos límites que `/tests/run`. Si el cliente se va, la corrida se frena en el próximo
+  `println` (con la regla `cancelled`, que no llega a nadie: el cliente ya no está).
+- **Una corrida por vez la controla snippets.** Este servicio no limita cuántos streams hay abiertos
+  a la vez ni por usuario: cada uno corre en su propio hilo, con los límites de arriba.
+
 ### `WS /run`: ejecución interactiva
 
 Corre un snippet mientras su usuario escribe los inputs a medida que los pide (US 10). Es un

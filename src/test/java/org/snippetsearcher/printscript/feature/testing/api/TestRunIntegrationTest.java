@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /** {@code POST /tests/run} with the real PrintScript engine behind it. */
@@ -136,6 +138,45 @@ class TestRunIntegrationTest {
   void rejectsAnUnknownVersion() throws Exception {
     mvc.perform(run("{\"content\": \"println(1);\", \"version\": \"9.9\"}"))
         .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void streamsEachOutputAndThenTheResult() throws Exception {
+    MvcResult started =
+        mvc.perform(
+                stream(
+                    """
+                    {"content": "const n: number = readInput(\\"N?\\");\\nprintln(n + 1);\\n",
+                     "version": "1.1", "inputs": ["4"], "expectedOutputs": ["N?", "5"]}
+                    """))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+    started.getAsyncResult(5_000);
+
+    String events = started.getResponse().getContentAsString();
+    assertThat(events)
+        .containsSubsequence(
+            "event:output",
+            "\"line\":\"N?\"",
+            "event:output",
+            "\"line\":\"5\"",
+            "event:finished",
+            "\"result\":\"success\"");
+  }
+
+  @Test
+  void anUnknownVersionIsABadRequestBeforeTheStreamStarts() throws Exception {
+    mvc.perform(stream("{\"content\": \"println(1);\", \"version\": \"9.9\"}"))
+        .andExpect(request().asyncNotStarted())
+        .andExpect(status().isBadRequest());
+  }
+
+  private static MockHttpServletRequestBuilder stream(String body) {
+    return post("/tests/run/stream")
+        .with(jwt())
+        .contentType(MediaType.APPLICATION_JSON)
+        .accept(MediaType.TEXT_EVENT_STREAM)
+        .content(body);
   }
 
   private static MockHttpServletRequestBuilder run(String body) {

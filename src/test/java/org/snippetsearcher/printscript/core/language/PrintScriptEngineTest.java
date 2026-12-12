@@ -9,6 +9,7 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Nested;
@@ -214,6 +215,49 @@ class PrintScriptEngineTest {
 
       assertThat(result.succeeded()).isTrue();
       assertThat(result.outputs()).containsExactly("3", "a");
+    }
+
+    @Test
+    void tellsEachLineAsSoonAsItIsPrinted() {
+      List<String> told = new ArrayList<>();
+
+      ExecutionResult result =
+          engine.run(
+              "const n: number = readInput(\"N?\");\nprintln(n + 1);\n",
+              "1.1",
+              List.of("4"),
+              Map.of(),
+              told::add);
+
+      assertThat(told).containsExactly("N?", "5").isEqualTo(result.outputs());
+    }
+
+    @Test
+    void stopsAndThrowsWhenTheListenerFails() {
+      List<String> told = new ArrayList<>();
+
+      assertThatThrownBy(
+              () ->
+                  engine.run(
+                      "println(1);\nprintln(2);\n",
+                      "1.0",
+                      List.of(),
+                      Map.of(),
+                      line -> {
+                        told.add(line);
+                        throw new IllegalStateException("client gone");
+                      }))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("client gone");
+      assertThat(told).containsExactly("1");
+    }
+
+    @Test
+    void requireVersionRejectsAnUnknownVersion() {
+      engine.requireVersion("1.1");
+
+      assertThatThrownBy(() -> engine.requireVersion("9.9"))
+          .isInstanceOf(UnsupportedVersionException.class);
     }
 
     @Test

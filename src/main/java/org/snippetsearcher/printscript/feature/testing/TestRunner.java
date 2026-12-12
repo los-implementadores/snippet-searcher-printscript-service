@@ -1,6 +1,7 @@
 package org.snippetsearcher.printscript.feature.testing;
 
 import java.util.List;
+import java.util.function.Consumer;
 import org.snippetsearcher.printscript.core.language.ExecutionResult;
 import org.snippetsearcher.printscript.core.language.LanguageEngine;
 import org.snippetsearcher.printscript.core.language.Violation;
@@ -26,8 +27,30 @@ public class TestRunner {
   }
 
   public TestRunResponse run(TestRunRequest request) {
-    ExecutionResult result =
-        engine.run(request.content(), request.version(), request.inputs(), request.env());
+    return judge(
+        request, engine.run(request.content(), request.version(), request.inputs(), request.env()));
+  }
+
+  /**
+   * {@link #run(TestRunRequest)} telling {@code onOutput} each line as soon as the snippet prints
+   * it (US 9). If {@code onOutput} throws (the client left), the run stops.
+   */
+  public TestRunResponse run(TestRunRequest request, Consumer<String> onOutput) {
+    return judge(
+        request,
+        engine.run(
+            request.content(), request.version(), request.inputs(), request.env(), onOutput));
+  }
+
+  /**
+   * @throws org.snippetsearcher.printscript.core.language.UnsupportedVersionException if the
+   *     version is unknown
+   */
+  public void requireVersion(String version) {
+    engine.requireVersion(version);
+  }
+
+  private static TestRunResponse judge(TestRunRequest request, ExecutionResult result) {
     List<String> outputs = result.outputs();
     if (!result.succeeded()) {
       return TestRunResponse.fail(outputs, describe(result.errors().getFirst()));
