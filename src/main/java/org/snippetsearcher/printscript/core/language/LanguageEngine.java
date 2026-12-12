@@ -136,4 +136,10 @@ public interface LanguageEngine {
    * snippet has to be checked again (issue #12).
    */
   String engineVersion();
+
+  /**
+   * The language this engine serves: its name, its file extension and the versions a snippet can be
+   * written in. Every {@link UnsupportedVersionException} lists these same versions.
+   */
+  LanguageInfo language();
 }
