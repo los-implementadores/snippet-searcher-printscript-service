@@ -13,10 +13,4 @@ import org.snippetsearcher.printscript.core.storage.ContentKey;
 public record FormatFinished(String snippetId, long revision, ContentKey formattedKey) {
 
   public static final String TYPE = "format-finished";
-
-  /**
-   * {@code format-finished} with the formatted code in the event, for events that come without
-   * {@code formattedKey} while snippets moves to the claim check.
-   */
-  public record WithContent(String snippetId, long revision, String content) {}
 }

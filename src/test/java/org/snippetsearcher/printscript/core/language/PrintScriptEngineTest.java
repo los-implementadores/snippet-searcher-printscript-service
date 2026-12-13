@@ -9,6 +9,7 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Nested;
@@ -22,6 +23,35 @@ class PrintScriptEngineTest {
   void knowsTheReleaseOfPrintScriptOnTheClasspath() {
     // printScriptVersion from build.gradle.kts, filled in by processResources
     assertThat(engine.engineVersion()).matches("\\d+\\.\\d+\\.\\d+").doesNotContain("SNAPSHOT");
+  }
+
+  @Nested
+  class Metadata {
+
+    @Test
+    void knowsTheLanguageAndItsExtension() {
+      assertThat(engine.language().name()).isEqualTo("printscript");
+      assertThat(engine.language().extension()).isEqualTo("ps");
+    }
+
+    @Test
+    void supportsTheVersionsOfTheLibraryOldestFirst() {
+      assertThat(engine.language().versions()).containsExactly("1.0", "1.1");
+    }
+
+    @Test
+    void proposesTheNewestVersion() {
+      assertThat(engine.language().defaultVersion()).isEqualTo("1.1");
+    }
+
+    @Test
+    void anUnknownVersionListsTheSupportedOnes() {
+      assertThatThrownBy(() -> engine.validate("println(1);", "9.9"))
+          .isInstanceOf(UnsupportedVersionException.class)
+          .hasMessage(
+              "Unknown PrintScript version: 9.9. Supported: "
+                  + String.join(", ", engine.language().versions()));
+    }
   }
 
   @Nested
@@ -188,6 +218,49 @@ class PrintScriptEngineTest {
     }
 
     @Test
+    void tellsEachLineAsSoonAsItIsPrinted() {
+      List<String> told = new ArrayList<>();
+
+      ExecutionResult result =
+          engine.run(
+              "const n: number = readInput(\"N?\");\nprintln(n + 1);\n",
+              "1.1",
+              List.of("4"),
+              Map.of(),
+              told::add);
+
+      assertThat(told).containsExactly("N?", "5").isEqualTo(result.outputs());
+    }
+
+    @Test
+    void stopsAndThrowsWhenTheListenerFails() {
+      List<String> told = new ArrayList<>();
+
+      assertThatThrownBy(
+              () ->
+                  engine.run(
+                      "println(1);\nprintln(2);\n",
+                      "1.0",
+                      List.of(),
+                      Map.of(),
+                      line -> {
+                        told.add(line);
+                        throw new IllegalStateException("client gone");
+                      }))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("client gone");
+      assertThat(told).containsExactly("1");
+    }
+
+    @Test
+    void requireVersionRejectsAnUnknownVersion() {
+      engine.requireVersion("1.1");
+
+      assertThatThrownBy(() -> engine.requireVersion("9.9"))
+          .isInstanceOf(UnsupportedVersionException.class);
+    }
+
+    @Test
     void readsInputsAndEnvironmentIn11() {
       String snippet =
           "const name: string = readInput(\"Name?\");\n"
@@ -241,7 +314,7 @@ class PrintScriptEngineTest {
 
     @Test
     void stopsAfterTheMaximumNumberOfOutputs() {
-      PrintScriptEngine limited = new PrintScriptEngine(new ExecutionLimits(null, 2));
+      PrintScriptEngine limited = new PrintScriptEngine(new ExecutionLimits(null, 2, null));
 
       ExecutionResult result =
           limited.run("println(1);\nprintln(2);\nprintln(3);\n", "1.0", List.of(), Map.of());
@@ -256,7 +329,7 @@ class PrintScriptEngineTest {
     @Test
     void stopsASnippetThatTakesTooLong() {
       PrintScriptEngine limited =
-          new PrintScriptEngine(new ExecutionLimits(Duration.ofMillis(1), 1_000_000));
+          new PrintScriptEngine(new ExecutionLimits(Duration.ofMillis(1), 1_000_000, null));
       String longSnippet = "println(1 + 2 * 3);\n".repeat(50_000);
 
       ExecutionResult result = limited.run(longSnippet, "1.0", List.of(), Map.of());

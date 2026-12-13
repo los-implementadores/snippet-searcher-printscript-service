@@ -1,9 +1,12 @@
 package org.snippetsearcher.printscript.feature.testing.api;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -11,10 +14,12 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.snippetsearcher.printscript.core.language.ExecutionResult;
 import org.snippetsearcher.printscript.core.language.LanguageEngine;
@@ -27,6 +32,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @SpringBootTest
@@ -195,6 +201,64 @@ class TestRunControllerTest {
         .andExpect(status().isUnauthorized());
 
     verify(engine, never()).run(any(), any(), any(), any());
+  }
+
+  @Test
+  void streamsTheOutputsAsTheSnippetPrintsThem() throws Exception {
+    when(engine.run(eq(SNIPPET), eq("1.1"), eq(List.of("a")), eq(Map.of()), any()))
+        .thenAnswer(
+            invocation -> {
+              Consumer<String> onOutput = invocation.getArgument(4);
+              onOutput.accept("x");
+              onOutput.accept("b");
+              return new ExecutionResult(List.of("x", "b"), List.of());
+            });
+
+    MvcResult started = mvc.perform(stream(BODY)).andExpect(request().asyncStarted()).andReturn();
+    started.getAsyncResult(5_000);
+
+    assertThat(started.getResponse().getContentType()).startsWith("text/event-stream");
+    assertThat(started.getResponse().getContentAsString())
+        .containsSubsequence(
+            "event:output",
+            "{\"line\":\"x\"}",
+            "event:output",
+            "{\"line\":\"b\"}",
+            "event:finished",
+            "\"result\":\"fail\"",
+            "Output 2: expected \\\"a\\\" but got \\\"b\\\"");
+  }
+
+  @Test
+  void anUnknownVersionIsABadRequestBeforeStreaming() throws Exception {
+    doThrow(new UnsupportedVersionException("Unknown PrintScript version: 9.9"))
+        .when(engine)
+        .requireVersion("9.9");
+
+    mvc.perform(stream("{\"content\": \"println(1);\", \"version\": \"9.9\"}"))
+        .andExpect(request().asyncNotStarted())
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.detail").value("Unknown PrintScript version: 9.9"));
+  }
+
+  @Test
+  void streamingNeedsAToken() throws Exception {
+    mvc.perform(
+            post("/tests/run/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .content(BODY))
+        .andExpect(status().isUnauthorized());
+
+    verify(engine, never()).run(any(), any(), any(), any(), any());
+  }
+
+  private static MockHttpServletRequestBuilder stream(String body) {
+    return post("/tests/run/stream")
+        .with(jwt())
+        .contentType(MediaType.APPLICATION_JSON)
+        .accept(MediaType.TEXT_EVENT_STREAM)
+        .content(body);
   }
 
   private static MockHttpServletRequestBuilder run(String body) {
