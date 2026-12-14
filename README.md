@@ -313,7 +313,9 @@ PUT /rules/format
   usuario nunca guardó tienen el valor por defecto de PrintScript: un usuario nuevo recibe los defaults.
 - `id` es la clave de la regla en PrintScript. `value` viene solo en las reglas que tienen valor:
   un número (`indentSize`), un booleano (`spaceBeforeColon`) o un texto (el formato de
-  `activeNamingConvention`). Las que solo se prenden o se apagan no lo traen.
+  `activeNamingConvention`). Las que solo se prenden o se apagan no lo traen. Una regla con valor
+  que PrintScript no trae en sus defaults (`line-breaks-after-println`) viene con el cero de su
+  tipo (`0` o `false`), así la UI le muestra el campo y lo manda al prenderla.
 - **El `PUT` reemplaza lo que el usuario guardó** para ese tipo de reglas. Las que no vienen en el
   body vuelven a su default. `name` se ignora, y `value` también en las reglas que no tienen valor.
   Si una regla con valor no lo trae, se guarda su default.
@@ -733,22 +735,30 @@ CI se sube como el artifact `coverage-report`.
 |---|---|---|
 | `feature/*` | — | PR a `dev`: solo build y tests |
 | `dev` | dev | `ghcr.io/los-implementadores/<repo>:dev` y `:dev-<sha>` |
-| `main` | prod | `ghcr.io/los-implementadores/<repo>:prod` y `:prod-<sha>` |
+| `main` | prod | `ghcr.io/los-implementadores/<repo>:prod` y `:prod-<sha>`: la imagen de dev, sin recompilar |
 
 Los tags con sha no cambian: sirven para volver a una versión anterior. El repo del template no publica
 imágenes.
 
-El workflow (`.github/workflows/ci-cd.yml`) tiene dos jobs:
+**Build once, deploy many.** Solo `dev` compila. Un push a `main` no arma nada: busca el commit de
+dev con exactamente el mismo código y le pone `:prod` a esa imagen, con el mismo digest. Así prod
+corre la imagen que ya pasó los tests y corrió en dev, y a `main` solo llega código que pasó por
+`dev`: un fix pusheado directo a `main` hace fallar la promoción.
+
+El workflow (`.github/workflows/ci-cd.yml`) tiene tres jobs:
 
 - **Build & Test** corre `./gradlew build copyNewRelic`: compila, chequea formato, Checkstyle, PMD
-  y ArchUnit, corre los tests y aplica el mínimo de cobertura. En un push a `dev` o `main` además
+  y ArchUnit, corre los tests y aplica el mínimo de cobertura. En un push a `dev` además
   sube como artifact (`app`) el jar (`build/libs/app.jar`) y el agente de New Relic
   (`build/newrelic`).
-- **Publish image** (solo en push) baja ese artifact y arma la imagen con él, sin correr Gradle. El
+- **Publish image** (solo en push a `dev`) baja ese artifact y arma la imagen con él, sin correr Gradle. El
   Dockerfile compila en el stage `app`. El CI lo reemplaza con un build context del mismo nombre
   (`build-contexts: app=app-build`), así que la imagen lleva el jar del mismo commit y del mismo run
   que pasó los tests. Este job no recibe las credenciales de GitHub Packages: si por error intentara
   compilar, fallaría en vez de bajar todo de nuevo.
+- **Promote to prod** (solo en push a `main`) busca el commit de dev con el mismo árbol, espera su
+  `:dev-<sha>` si ese run todavía está publicando y lo copia como `:prod` y `:prod-<sha>` con
+  `docker buildx imagetools create`. Verifica que los dos tags tengan el manifest de origen.
 
 Localmente, `docker compose up --build` sigue compilando desde el código. Para armar la imagen con un
 jar que ya compilaste, como hace el CI:

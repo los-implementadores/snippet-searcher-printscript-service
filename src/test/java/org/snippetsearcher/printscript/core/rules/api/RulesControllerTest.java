@@ -98,7 +98,32 @@ class RulesControllerTest {
         .andExpect(jsonPath("$[1].value").value(false))
         .andExpect(jsonPath("$[2].id").value("blankLines"))
         .andExpect(jsonPath("$[2].isActive").value(false))
-        .andExpect(jsonPath("$[2].value").doesNotExist());
+        .andExpect(jsonPath("$[2].value").value(0));
+  }
+
+  /** The UI only shows a field for a rule that brings a value, and sends back what it shows. */
+  @Test
+  void aRuleWithoutDefaultBringsTheZeroOfItsType() throws Exception {
+    when(engine.lintRuleSpecs())
+        .thenReturn(
+            List.of(
+                new RuleSpec("strictTypes", ValueType.BOOLEAN, "strictTypes"),
+                new RuleSpec("prefix", ValueType.TEXT, "prefix")));
+    when(engine.defaultLintRules()).thenReturn(Map.of());
+
+    mvc.perform(get("/rules/lint").with(user(alice)))
+        .andExpect(jsonPath("$[0].isActive").value(false))
+        .andExpect(jsonPath("$[0].value").value(false))
+        .andExpect(jsonPath("$[1].isActive").value(false))
+        .andExpect(jsonPath("$[1].value").doesNotExist());
+  }
+
+  @Test
+  void anInactiveRuleSavedWithoutValueBringsTheZeroOfItsType() throws Exception {
+    mvc.perform(replace("/rules/format", alice, "[{\"id\": \"blankLines\", \"isActive\": false}]"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[2].isActive").value(false))
+        .andExpect(jsonPath("$[2].value").value(0));
   }
 
   @Test
