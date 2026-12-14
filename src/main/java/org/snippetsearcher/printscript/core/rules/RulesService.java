@@ -134,12 +134,31 @@ public class RulesService {
   }
 
   private Rule toRule(RuleSpec spec, UserRule saved, Map<String, Object> defaults) {
-    Object defaultValue = spec.hasValue() ? defaults.get(spec.valueKey()) : null;
+    Object initial = initialValue(spec, defaults);
     if (saved == null) {
-      return new Rule(spec.id(), spec.id(), isOnByDefault(spec, defaults), defaultValue);
+      return new Rule(spec.id(), spec.id(), isOnByDefault(spec, defaults), initial);
     }
     Object value = spec.hasValue() ? parse(spec, saved.getValue()) : null;
-    return new Rule(spec.id(), spec.id(), saved.isActive(), value == null ? defaultValue : value);
+    return new Rule(spec.id(), spec.id(), saved.isActive(), value == null ? initial : value);
+  }
+
+  /**
+   * The value a rule shows while the user has not chosen one: the engine's default or, for a rule
+   * the defaults leave off (such as {@code line-breaks-after-println}), the zero of its type. Every
+   * rule with a value then brings one, so the UI shows its field and sends it back when the rule is
+   * turned on; without it, that {@code PUT} would fail with "needs a value". A text has no zero: it
+   * stays {@code null}.
+   */
+  private static Object initialValue(RuleSpec spec, Map<String, Object> defaults) {
+    Object defaultValue = spec.hasValue() ? defaults.get(spec.valueKey()) : null;
+    if (defaultValue != null) {
+      return defaultValue;
+    }
+    return switch (spec.valueType()) {
+      case INTEGER -> 0;
+      case BOOLEAN -> false;
+      case TEXT, NONE -> null;
+    };
   }
 
   /**
