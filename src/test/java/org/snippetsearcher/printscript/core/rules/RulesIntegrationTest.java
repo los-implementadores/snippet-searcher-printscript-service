@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.jayway.jsonpath.JsonPath;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.snippetsearcher.printscript.core.language.LanguageEngine;
@@ -81,6 +82,33 @@ class RulesIntegrationTest {
         .andExpect(jsonPath("$[?(@.id == 'indentSize')].value").value(2));
 
     assertThat(engine.format(snippet, "1.1", rules.formatConfig(user))).contains("\n  println(1);");
+  }
+
+  /**
+   * What the UI does: it reads every rule, turns one on and sends the whole list back. {@code
+   * line-breaks-after-println} has no default in PrintScript; without a value in the {@code GET},
+   * the UI showed no field for it and the {@code PUT} failed with "needs a value".
+   */
+  @Test
+  void aRuleWithoutDefaultCanBeTurnedOnWithTheValueTheGetBrings() throws Exception {
+    String saved =
+        mvc.perform(get("/rules/format").with(jwt().jwt(token -> token.subject(user))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.id == 'line-breaks-after-println')].isActive").value(false))
+            .andExpect(jsonPath("$[?(@.id == 'line-breaks-after-println')].value").value(0))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String turnedOn =
+        JsonPath.parse(saved)
+            .set("$[?(@.id == 'line-breaks-after-println')].isActive", true)
+            .jsonString();
+
+    mvc.perform(replace("/rules/format", turnedOn))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[?(@.id == 'line-breaks-after-println')].isActive").value(true));
+
+    assertThat(rules.formatConfig(user)).containsEntry("line-breaks-after-println", 0);
   }
 
   @Test

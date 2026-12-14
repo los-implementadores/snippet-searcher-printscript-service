@@ -313,7 +313,9 @@ PUT /rules/format
   usuario nunca guardó tienen el valor por defecto de PrintScript: un usuario nuevo recibe los defaults.
 - `id` es la clave de la regla en PrintScript. `value` viene solo en las reglas que tienen valor:
   un número (`indentSize`), un booleano (`spaceBeforeColon`) o un texto (el formato de
-  `activeNamingConvention`). Las que solo se prenden o se apagan no lo traen.
+  `activeNamingConvention`). Las que solo se prenden o se apagan no lo traen. Una regla con valor
+  que PrintScript no trae en sus defaults (`line-breaks-after-println`) viene con el cero de su
+  tipo (`0` o `false`), así la UI le muestra el campo y lo manda al prenderla.
 - **El `PUT` reemplaza lo que el usuario guardó** para ese tipo de reglas. Las que no vienen en el
   body vuelven a su default. `name` se ignora, y `value` también en las reglas que no tienen valor.
   Si una regla con valor no lo trae, se guarda su default.
