@@ -320,7 +320,10 @@ PUT /rules/format
   body vuelven a su default. `name` se ignora, y `value` también en las reglas que no tienen valor.
   Si una regla con valor no lo trae, se guarda su default.
 - **400** si una regla no existe, está repetida, le falta `id` o `isActive`, o su valor no tiene el
-  tipo correcto (los números son enteros no negativos). Si hay un error no se guarda nada.
+  tipo correcto (los números son enteros no negativos). También si PrintScript no acepta el valor
+  de una regla prendida, como una convención de nombres que no es `camelCase` ni `snake_case`: se
+  le pregunta al engine antes de guardar, porque guardado haría fallar cada lint o formateo que
+  viniera después. Si hay un error no se guarda nada.
 - **401** sin token.
 
 **Avisa que cambiaron.** Si el `PUT` cambia lo que recibe el engine (`lintConfig`/`formatConfig`),

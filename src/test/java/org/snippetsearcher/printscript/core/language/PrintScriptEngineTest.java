@@ -1,6 +1,7 @@
 package org.snippetsearcher.printscript.core.language;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
@@ -201,6 +202,34 @@ class PrintScriptEngineTest {
     @Test
     void rejectsARuleWithAValueItDoesNotAccept() {
       assertThatThrownBy(() -> engine.format("println(1);", "1.0", Map.of("indentSize", "four")))
+          .isInstanceOf(InvalidRulesException.class);
+    }
+  }
+
+  @Nested
+  class CheckRules {
+
+    @Test
+    void acceptsTheDefaultRules() {
+      assertThatCode(() -> engine.checkLintRules(engine.defaultLintRules()))
+          .doesNotThrowAnyException();
+      assertThatCode(() -> engine.checkFormatRules(engine.defaultFormatRules()))
+          .doesNotThrowAnyException();
+    }
+
+    @Test
+    void rejectsAnUnknownNamingConvention() {
+      Map<String, Object> rules =
+          Map.of("activeNamingConvention", true, "namingConventionFormat", "PascalCase");
+
+      assertThatThrownBy(() -> engine.checkLintRules(rules))
+          .isInstanceOf(InvalidRulesException.class)
+          .hasMessageContaining("PascalCase");
+    }
+
+    @Test
+    void rejectsAFormattingRuleWithAValueItDoesNotAccept() {
+      assertThatThrownBy(() -> engine.checkFormatRules(Map.of("indentSize", "four")))
           .isInstanceOf(InvalidRulesException.class);
     }
   }

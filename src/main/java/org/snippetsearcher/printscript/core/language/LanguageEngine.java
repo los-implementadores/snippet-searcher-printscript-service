@@ -93,6 +93,22 @@ public interface LanguageEngine {
   void format(Reader source, String version, Map<String, Object> rules, Writer target);
 
   /**
+   * Checks that the linter accepts these rules, without a snippet. A value the engine rejects (an
+   * unknown naming convention, say) fails here, when the user saves it, and not in every lint that
+   * comes after.
+   *
+   * @throws InvalidRulesException if a rule has a value it does not accept
+   */
+  void checkLintRules(Map<String, Object> rules);
+
+  /**
+   * {@link #checkLintRules} for the formatter.
+   *
+   * @throws InvalidRulesException if a rule has a value it does not accept
+   */
+  void checkFormatRules(Map<String, Object> rules);
+
+  /**
    * Runs the snippet within the {@link ExecutionLimits}. Going past one of them is not an
    * exception: the result keeps what was printed until then and has a {@link #TIMEOUT} or {@link
    * #OUTPUT_LIMIT} error.

@@ -1,6 +1,7 @@
 package org.snippetsearcher.printscript.core.rules;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -8,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.snippetsearcher.printscript.core.language.LanguageEngine;
@@ -109,6 +111,24 @@ class RulesIntegrationTest {
         .andExpect(jsonPath("$[?(@.id == 'line-breaks-after-println')].isActive").value(true));
 
     assertThat(rules.formatConfig(user)).containsEntry("line-breaks-after-println", 0);
+  }
+
+  @Test
+  void anUnknownNamingConventionIsABadRequestAndKeepsTheSavedRules() throws Exception {
+    mvc.perform(
+            replace("/rules/lint", "[{\"id\": \"activeUnusedVariables\", \"isActive\": false}]"))
+        .andExpect(status().isOk());
+    Map<String, Object> saved = rules.lintConfig(user);
+
+    mvc.perform(
+            replace(
+                "/rules/lint",
+                "[{\"id\": \"activeNamingConvention\", \"isActive\": true,"
+                    + " \"value\": \"PascalCase\"}]"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.detail").value(containsString("PascalCase")));
+
+    assertThat(rules.lintConfig(user)).isEqualTo(saved);
   }
 
   @Test

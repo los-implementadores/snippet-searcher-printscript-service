@@ -121,6 +121,21 @@ public class PrintScriptEngine implements LanguageEngine {
     }
   }
 
+  /**
+   * PrintScript builds the rules before it reads any code, so linting an empty snippet is enough. A
+   * rule's value does not depend on the language version: any version will do.
+   */
+  @Override
+  public void checkLintRules(Map<String, Object> rules) {
+    lint("", LANGUAGE.defaultVersion(), rules);
+  }
+
+  /** As {@link #checkLintRules}, with an empty snippet. */
+  @Override
+  public void checkFormatRules(Map<String, Object> rules) {
+    format("", LANGUAGE.defaultVersion(), rules);
+  }
+
   @Override
   public ExecutionResult run(
       String content,
