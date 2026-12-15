@@ -1,6 +1,5 @@
 package org.snippetsearcher.printscript.core.rules;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -52,11 +51,7 @@ public class RulesService {
   /** Every rule of that kind, with the user's state or the default. */
   @Transactional(readOnly = true)
   public List<Rule> rules(String userId, RuleKind kind) {
-    Map<String, UserRule> saved =
-        repository.findByUserIdAndKind(userId, kind).stream()
-            .collect(Collectors.toMap(UserRule::getRuleId, Function.identity()));
-    Map<String, Object> defaults = defaults(kind);
-    return specs(kind).stream().map(spec -> toRule(spec, saved.get(spec.id()), defaults)).toList();
+    return toRules(kind, repository.findByUserIdAndKind(userId, kind));
   }
 
   /**
@@ -65,7 +60,9 @@ public class RulesService {
    * rules again (or changing the value of an inactive rule) publishes nothing.
    *
    * @return every rule of that kind, as {@link #rules} returns them
-   * @throws InvalidRulesException if a rule is unknown, repeated or has a value of the wrong type
+   * @throws InvalidRulesException if a rule is unknown, repeated or has a value of the wrong type,
+   *     or if the engine does not accept a value of an active rule (an unknown naming convention,
+   *     say). Nothing is saved then: saved, that value would make every later lint or format fail
    */
   @Transactional
   public List<Rule> replace(String userId, RuleKind kind, List<Rule> rules) {
@@ -79,7 +76,7 @@ public class RulesService {
     List<UserRule> toSave = new ArrayList<>();
     for (Rule rule : rules) {
       RuleSpec spec = specFor(rule, kind, specs, seen);
-      Object value = checkedValue(rule, spec, defaults);
+      Object value = RuleValues.checkedValue(rule, spec, defaults);
       toSave.add(
           new UserRule(
               userId,
@@ -88,14 +85,36 @@ public class RulesService {
               rule.isActive(),
               value == null ? null : String.valueOf(value)));
     }
+    List<Rule> after = toRules(kind, toSave);
+    Map<String, Object> config = toConfig(kind, after);
+    check(kind, config);
     Map<String, Object> before = toConfig(kind, rules(userId, kind));
     repository.deleteByUserIdAndKind(userId, kind);
     repository.saveAll(toSave);
-    List<Rule> after = rules(userId, kind);
-    if (!before.equals(toConfig(kind, after))) {
+    if (!before.equals(config)) {
       events.publish(RulesChanged.typeOf(kind), new RulesChanged(userId, language));
     }
     return after;
+  }
+
+  /** Every rule of that kind, with the saved state where there is one and the default otherwise. */
+  private List<Rule> toRules(RuleKind kind, List<UserRule> saved) {
+    Map<String, UserRule> byId =
+        saved.stream().collect(Collectors.toMap(UserRule::getRuleId, Function.identity()));
+    Map<String, Object> defaults = defaults(kind);
+    return specs(kind).stream().map(spec -> toRule(spec, byId.get(spec.id()), defaults)).toList();
+  }
+
+  /**
+   * Asks the engine whether it accepts the config. The types are checked by {@link RuleValues};
+   * which values a rule takes (the naming conventions there are) only the engine knows.
+   */
+  private void check(RuleKind kind, Map<String, Object> config) {
+    if (kind == RuleKind.LINT) {
+      engine.checkLintRules(config);
+    } else {
+      engine.checkFormatRules(config);
+    }
   }
 
   /** The user's lint rules as the map {@link LanguageEngine#lint} takes. */
@@ -138,7 +157,7 @@ public class RulesService {
     if (saved == null) {
       return new Rule(spec.id(), spec.id(), isOnByDefault(spec, defaults), initial);
     }
-    Object value = spec.hasValue() ? parse(spec, saved.getValue()) : null;
+    Object value = spec.hasValue() ? RuleValues.parse(spec, saved.getValue()) : null;
     return new Rule(spec.id(), spec.id(), saved.isActive(), value == null ? initial : value);
   }
 
@@ -190,78 +209,6 @@ public class RulesService {
       throw new InvalidRulesException("Rule " + rule.id() + " appears more than once");
     }
     return spec;
-  }
-
-  /**
-   * The value to save: the one sent if it has the right type, or the default if none was sent. A
-   * rule without a value ignores whatever is sent.
-   */
-  private static Object checkedValue(Rule rule, RuleSpec spec, Map<String, Object> defaults) {
-    if (!spec.hasValue()) {
-      return null;
-    }
-    if (rule.value() == null) {
-      Object defaultValue = defaults.get(spec.valueKey());
-      if (defaultValue == null && rule.isActive()) {
-        throw new InvalidRulesException("Rule " + rule.id() + " needs a value");
-      }
-      return defaultValue;
-    }
-    return switch (spec.valueType()) {
-      case INTEGER -> checkedInteger(rule);
-      case BOOLEAN -> checkedBoolean(rule);
-      case TEXT -> checkedText(rule);
-      case NONE -> null;
-    };
-  }
-
-  private static Boolean checkedBoolean(Rule rule) {
-    if (rule.value() instanceof Boolean flag) {
-      return flag;
-    }
-    throw new InvalidRulesException("Rule " + rule.id() + " needs true or false");
-  }
-
-  private static String checkedText(Rule rule) {
-    if (rule.value() instanceof String text && !text.isBlank()) {
-      return text;
-    }
-    throw new InvalidRulesException("Rule " + rule.id() + " needs a text");
-  }
-
-  private static Integer checkedInteger(Rule rule) {
-    Object value = rule.value();
-    boolean integral =
-        value instanceof Integer
-            || value instanceof Long
-            || value instanceof Short
-            || value instanceof BigInteger;
-    if (integral) {
-      BigInteger number = new BigInteger(value.toString());
-      if (number.signum() >= 0 && number.bitLength() < Integer.SIZE) {
-        return number.intValue();
-      }
-    }
-    throw new InvalidRulesException("Rule " + rule.id() + " needs a non-negative whole number");
-  }
-
-  /** Reads back a saved value; {@code null} if it no longer fits the rule's type. */
-  private static Object parse(RuleSpec spec, String saved) {
-    if (saved == null) {
-      return null;
-    }
-    return switch (spec.valueType()) {
-      case INTEGER -> {
-        try {
-          yield Integer.valueOf(saved);
-        } catch (NumberFormatException e) {
-          yield null;
-        }
-      }
-      case BOOLEAN -> "true".equals(saved) || "false".equals(saved) ? Boolean.valueOf(saved) : null;
-      case TEXT -> saved;
-      case NONE -> null;
-    };
   }
 
   private List<RuleSpec> specs(RuleKind kind) {
